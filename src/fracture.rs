@@ -18,22 +18,30 @@ pub fn ki_center_crack_infinite(stress: f64, half_crack_length: f64) -> f64 {
 
 /// Mode I SIF for a center crack in a finite-width plate.
 ///
-/// KI = σ * sqrt(π * a) * F(a/W)
+/// KI = σ * sqrt(π * a) * F(λ),  λ = 2a / W
 ///
-/// where F(a/W) is the Feddersen correction for finite width W.
-/// Uses the secant approximation: F = sqrt(sec(π*a/W))
+/// a = half-crack length, W = **full** plate width. Uses Tada's refinement of
+/// the Feddersen secant correction (Tada, Paris & Irwin, *The Stress Analysis
+/// of Cracks Handbook*), accurate to ~0.1% for any λ < 1:
+///
+/// F = (1 − 0.025 λ² + 0.06 λ⁴) · sqrt(sec(π λ / 2))
+///
+/// Returns `f64::INFINITY` when the crack spans the plate (2a ≥ W) and 0.0
+/// for a non-positive width.
 #[must_use]
 pub fn ki_center_crack_finite(stress: f64, half_crack_length: f64, width: f64) -> f64 {
-    if width.abs() < hisab::EPSILON_F64 {
+    if width.is_nan() || width <= 0.0 {
+        tracing::warn!("ki_center_crack_finite: non-positive width {width}, returning 0.0");
         return 0.0;
     }
-    let ratio = PI * half_crack_length / width;
-    let correction = if ratio.abs() < hisab::EPSILON_F64 {
-        1.0
-    } else {
-        (ratio).cos().recip().sqrt()
-    };
-    stress * (PI * half_crack_length).sqrt() * correction
+    let lambda = 2.0 * half_crack_length / width;
+    if lambda >= 1.0 {
+        return f64::INFINITY;
+    }
+    let l2 = lambda * lambda;
+    let polynomial = 1.0 - 0.025 * l2 + 0.06 * l2 * l2;
+    let secant = (PI * lambda / 2.0).cos().recip().sqrt();
+    stress * (PI * half_crack_length).sqrt() * polynomial * secant
 }
 
 /// Mode I SIF for a single edge crack in a semi-infinite plate.
@@ -58,20 +66,29 @@ pub fn ki_penny_crack(stress: f64, crack_radius: f64) -> f64 {
     (2.0 / PI) * stress * (PI * crack_radius).sqrt()
 }
 
-/// Mode I SIF for a through-thickness crack at a hole (Bowie solution).
+/// Mode I SIF for two symmetric through-thickness cracks emanating from a
+/// circular hole in an infinite plate under remote tension (Bowie problem).
 ///
-/// KI = σ * sqrt(π * a) * F_bowie
+/// KI = σ * sqrt(π * a) * F(s),  s = a / (a + r)
 ///
-/// Uses the approximation F = 0.5 * (3 - a/(a+r)) * sqrt(1 + a/r)
-/// where r = hole radius, a = crack length from hole edge.
+/// F(s) = 0.5 (3 − s) [1 + 1.243 (1 − s)³]   (Tada, Paris & Irwin)
+///
+/// r = hole radius, a = crack length measured from the hole edge. The fit
+/// matches Bowie's tabulated values to about 1% and has the exact limits:
+/// F → 3.36 (= 1.12 · K_t, an edge crack at a K_t = 3 notch) as a/r → 0, and
+/// F → 1 as r → 0 (a center crack of half-length a). A **single** crack at a
+/// hole has a lower factor for long cracks; this function models the
+/// symmetric pair.
 #[must_use]
 pub fn ki_crack_at_hole(stress: f64, crack_length: f64, hole_radius: f64) -> f64 {
-    if hole_radius.abs() < hisab::EPSILON_F64 {
-        return ki_edge_crack(stress, crack_length);
+    let total = crack_length + hole_radius;
+    if crack_length.is_nan() || crack_length <= 0.0 || hole_radius < 0.0 || total <= 0.0 {
+        return 0.0;
     }
-    let ratio = crack_length / hole_radius;
-    let f_bowie = 0.5 * (3.0 - crack_length / (crack_length + hole_radius)) * (1.0 + ratio).sqrt();
-    stress * (PI * crack_length).sqrt() * f_bowie
+    let s = crack_length / total;
+    let one_minus_s = 1.0 - s;
+    let f = 0.5 * (3.0 - s) * (1.0 + 1.243 * one_minus_s * one_minus_s * one_minus_s);
+    stress * (PI * crack_length).sqrt() * f
 }
 
 // --- Fracture toughness ---
@@ -87,11 +104,15 @@ pub fn fracture_check(ki: f64, fracture_toughness: f64) -> bool {
 
 /// Critical crack length for a given stress and fracture toughness.
 ///
-/// a_cr = (KIc / σ)^2 / π (for center crack in infinite plate)
+/// a_cr = (KIc / σ)^2 / π (for center crack in infinite plate, Y = 1).
+/// For another geometry with factor Y, divide the result by Y².
+///
+/// Returns `f64::INFINITY` for σ ≤ 0: a crack under compression does not
+/// open in Mode I.
 #[must_use]
 #[inline]
 pub fn critical_crack_length(stress: f64, fracture_toughness: f64) -> f64 {
-    if stress.abs() < hisab::EPSILON_F64 {
+    if stress <= 0.0 {
         return f64::INFINITY;
     }
     (fracture_toughness / stress).powi(2) / PI
@@ -100,9 +121,14 @@ pub fn critical_crack_length(stress: f64, fracture_toughness: f64) -> f64 {
 /// Fracture stress for a given crack length and fracture toughness.
 ///
 /// σ_cr = KIc / sqrt(π * a)
+///
+/// Returns `f64::INFINITY` for a non-positive crack length.
 #[must_use]
 #[inline]
 pub fn fracture_stress(half_crack_length: f64, fracture_toughness: f64) -> f64 {
+    if half_crack_length <= 0.0 {
+        return f64::INFINITY;
+    }
     let denom = (PI * half_crack_length).sqrt();
     if denom.abs() < hisab::EPSILON_F64 {
         return f64::INFINITY;
@@ -139,9 +165,12 @@ pub fn kic_from_energy_release(
 /// da/dN = C * (ΔK)^m
 ///
 /// C = material constant, m = Paris exponent (typically 2-4 for metals),
-/// ΔK = stress intensity factor range (MPa*sqrt(m)).
+/// ΔK = stress intensity factor range.
 ///
-/// Returns crack growth per cycle (m/cycle).
+/// Units: C is unit-system specific. Handbook C values are usually for ΔK in
+/// MPa·√m and da/dN in m/cycle; pass ΔK in those same units (not Pa·√m).
+///
+/// Returns crack growth per cycle (in C's length unit, usually m/cycle).
 #[must_use]
 #[inline]
 pub fn paris_law_rate(c: f64, m: f64, delta_k: f64) -> f64 {
@@ -154,12 +183,22 @@ pub fn paris_law_rate(c: f64, m: f64, delta_k: f64) -> f64 {
 /// Integrate Paris law for crack life prediction (constant amplitude).
 ///
 /// Integrates da/dN = C * (ΔK)^m from initial crack a_i to final crack a_f,
-/// where ΔK = Δσ * sqrt(π * a) (center crack in infinite plate).
+/// where ΔK = Δσ * sqrt(π * a) (center crack in infinite plate, Y = 1).
 ///
-/// Uses [`hisab::calc::integral_simpson`] for numerical integration with
-/// `n_steps` panels (must be even; rounded up if odd).
+/// The integral is evaluated in closed form, which is exact:
 ///
-/// Returns number of cycles to grow from a_i to a_f.
+/// - m ≠ 2: N = (a_f^(1−m/2) − a_i^(1−m/2)) / (C (Δσ√π)^m (1 − m/2))
+/// - m = 2: N = ln(a_f / a_i) / (C (Δσ√π)²)
+///
+/// `n_steps` is kept for API compatibility and is ignored (releases before
+/// 1.2.1 used Simpson's rule on a uniform grid, which overestimated life by
+/// up to ~2× for large a_f/a_i and returned NaN for slow growth rates).
+///
+/// Units must match C (see [`paris_law_rate`]): with handbook C for ΔK in
+/// MPa·√m, pass Δσ in MPa and crack lengths in m.
+///
+/// Edge cases: a_i ≥ a_f → 0 cycles; Δσ ≤ 0 or C ≤ 0 (no growth) →
+/// `f64::INFINITY`; a_i ≤ 0 or non-finite crack lengths → 0.0 with a warning.
 #[must_use]
 pub fn paris_law_life(
     c: f64,
@@ -169,29 +208,28 @@ pub fn paris_law_life(
     final_crack: f64,
     n_steps: usize,
 ) -> f64 {
-    if n_steps == 0 || initial_crack >= final_crack || stress_range.abs() < hisab::EPSILON_F64 {
+    let _ = n_steps;
+    if !(initial_crack.is_finite() && final_crack.is_finite()) || initial_crack <= 0.0 {
+        tracing::warn!(
+            "paris_law_life: invalid crack lengths a_i={initial_crack}, a_f={final_crack}, returning 0.0"
+        );
         return 0.0;
     }
+    if initial_crack >= final_crack {
+        return 0.0;
+    }
+    if stress_range.is_nan() || stress_range <= 0.0 || c.is_nan() || c <= 0.0 {
+        return f64::INFINITY;
+    }
 
-    // Integrand: dN/da = 1 / (da/dN) = 1 / (C * (Δσ√(πa))^m)
-    let integrand = |a: f64| {
-        let delta_k = stress_range * (PI * a).sqrt();
-        let da_dn = paris_law_rate(c, m, delta_k);
-        if da_dn.abs() < hisab::EPSILON_F64 {
-            f64::INFINITY
-        } else {
-            1.0 / da_dn
-        }
-    };
-
-    // Simpson's rule requires even n; round up
-    let n = if n_steps.is_multiple_of(2) {
-        n_steps
+    // N = ∫ da / (C (Δσ √(π a))^m) = 1/K ∫ a^(-m/2) da,  K = C (Δσ √π)^m
+    let k = c * (stress_range * PI.sqrt()).powf(m);
+    let exponent = 1.0 - m / 2.0;
+    if exponent.abs() < 1e-12 {
+        (final_crack / initial_crack).ln() / k
     } else {
-        n_steps + 1
-    };
-
-    hisab::calc::integral_simpson(integrand, initial_crack, final_crack, n).unwrap_or(0.0)
+        (final_crack.powf(exponent) - initial_crack.powf(exponent)) / (k * exponent)
+    }
 }
 
 // --- Mode II / Mode III stress intensity factors ---
@@ -396,11 +434,10 @@ mod tests {
     #[test]
     fn paris_law_rate_basic() {
         // Typical steel: C = 1e-11, m = 3
-        let da_dn = paris_law_rate(1e-11, 3.0, 20e6); // ΔK = 20 MPa√m
-        // da/dN = 1e-11 * (20e6)^3 = 1e-11 * 8e21 = 8e10 ... that's wrong
-        // Actually, da/dN = C * ΔK^m where ΔK in MPa√m and C in consistent units
-        // C = 1e-11 m/cycle per (Pa√m)^m... let me just check it's positive and reasonable
-        assert!(da_dn > 0.0, "growth rate should be positive");
+        // C in m/cycle/(MPa√m)^m, so ΔK is passed in MPa√m.
+        let da_dn = paris_law_rate(1e-11, 3.0, 20.0); // ΔK = 20 MPa√m
+        // 1e-11 * 20^3 = 8e-8 m/cycle
+        assert!((da_dn - 8e-8).abs() < 1e-20, "got {da_dn}");
     }
 
     #[test]
@@ -417,10 +454,10 @@ mod tests {
 
     #[test]
     fn paris_law_life_positive() {
-        // Very rough check: life should be positive and finite
-        let life = paris_law_life(1e-11, 3.0, 100e6, 0.001, 0.01, 1000);
-        assert!(life > 0.0, "life should be positive");
-        assert!(life.is_finite(), "life should be finite");
+        // MPa units: C = 1e-11 m/cycle/(MPa√m)^3, Δσ = 100 MPa, a: 1 -> 10 mm.
+        let life = paris_law_life(1e-11, 3.0, 100.0, 0.001, 0.01, 1000);
+        // N = (a_f^-0.5 - a_i^-0.5) / (C (Δσ√π)^3 (-0.5)) = 776,634 cycles
+        assert!((life - 776_634.0).abs() < 1.0, "got {life}");
     }
 
     #[test]
@@ -436,8 +473,9 @@ mod tests {
 
     #[test]
     fn paris_law_life_zero_range() {
+        // No stress range: the crack never grows (was 0.0 before 1.2.1).
         let life = paris_law_life(1e-11, 3.0, 0.0, 0.001, 0.01, 1000);
-        assert_eq!(life, 0.0);
+        assert_eq!(life, f64::INFINITY);
     }
 
     #[test]
@@ -528,5 +566,99 @@ mod tests {
             k_via_j / 1e6,
             k_via_gi / 1e6
         );
+    }
+
+    // --- 1.2.1 audit regressions ---
+
+    /// Independent check: midpoint rule in u = ln(a), where the integrand is smooth.
+    fn paris_life_numeric(c: f64, m: f64, ds: f64, ai: f64, af: f64) -> f64 {
+        let n = 200_000;
+        let (ui, uf) = (ai.ln(), af.ln());
+        let du = (uf - ui) / n as f64;
+        (0..n)
+            .map(|k| {
+                let a = (ui + (k as f64 + 0.5) * du).exp();
+                a / (c * (ds * (PI * a).sqrt()).powf(m)) * du
+            })
+            .sum()
+    }
+
+    #[test]
+    fn paris_law_life_matches_independent_integration() {
+        for &(c, m, ds, ai, af) in &[
+            (1e-11, 3.0, 100.0, 1e-5, 0.1),  // large a_f/a_i (Simpson was +110%)
+            (1e-11, 3.0, 20.0, 1e-4, 0.01),  // slow growth (Simpson gave NaN)
+            (1e-12, 4.0, 100.0, 1e-5, 0.05), // gave NaN before
+            (5e-12, 2.0, 80.0, 1e-3, 0.02),  // m = 2 (log branch)
+            (3e-11, 2.5, 60.0, 2e-3, 0.03),
+        ] {
+            let closed = paris_law_life(c, m, ds, ai, af, 0);
+            let numeric = paris_life_numeric(c, m, ds, ai, af);
+            assert!(closed.is_finite());
+            assert!(
+                (closed - numeric).abs() / numeric < 1e-6,
+                "m={m}: closed {closed} vs numeric {numeric}"
+            );
+        }
+    }
+
+    #[test]
+    fn paris_law_life_edge_cases() {
+        assert_eq!(paris_law_life(1e-11, 3.0, 100.0, 0.01, 0.01, 10), 0.0);
+        assert_eq!(paris_law_life(1e-11, 3.0, 100.0, 0.02, 0.01, 10), 0.0);
+        assert_eq!(
+            paris_law_life(1e-11, 3.0, -50.0, 0.001, 0.01, 10),
+            f64::INFINITY
+        );
+        assert_eq!(
+            paris_law_life(0.0, 3.0, 100.0, 0.001, 0.01, 10),
+            f64::INFINITY
+        );
+        assert_eq!(paris_law_life(1e-11, 3.0, 100.0, -0.001, 0.01, 10), 0.0);
+        assert_eq!(paris_law_life(1e-11, 3.0, 100.0, f64::NAN, 0.01, 10), 0.0);
+    }
+
+    #[test]
+    fn ki_crack_at_hole_limits() {
+        let sigma = 100e6;
+        // Short crack: F -> 0.5 * 3 * 2.243 = 3.3645 (1.12 * Kt with Kt = 3)
+        let a = 1e-9;
+        let f0 = ki_crack_at_hole(sigma, a, 0.01) / (sigma * (PI * a).sqrt());
+        assert!((f0 - 3.3645).abs() < 1e-3, "short-crack F = {f0}");
+        // No hole: two cracks from a point = center crack of half-length a.
+        let ki = ki_crack_at_hole(sigma, 0.005, 0.0);
+        assert!((ki - ki_center_crack_infinite(sigma, 0.005)).abs() < 1e-6);
+        // Long crack: F stays near 1 (was growing like sqrt(a/r) before 1.2.1).
+        let a = 0.1;
+        let f = ki_crack_at_hole(sigma, a, 0.01) / (sigma * (PI * a).sqrt());
+        assert!((f - 1.0465).abs() < 1e-3, "a/r = 10: F = {f}");
+        // Bowie's two-crack table: a/r = 0.5 -> 1.83, 1 -> 1.45, 2 -> 1.21 (±1%).
+        for &(ratio, bowie) in &[(0.5, 1.83), (1.0, 1.45), (2.0, 1.21)] {
+            let a = 0.01 * ratio;
+            let f = ki_crack_at_hole(sigma, a, 0.01) / (sigma * (PI * a).sqrt());
+            assert!(
+                (f - bowie).abs() / bowie < 0.01,
+                "a/r={ratio}: {f} vs {bowie}"
+            );
+        }
+        assert_eq!(ki_crack_at_hole(sigma, 0.0, 0.01), 0.0);
+    }
+
+    #[test]
+    fn ki_center_crack_finite_tada() {
+        // λ = 2a/W = 0.5: F = (1 - 0.025*0.25 + 0.06*0.0625) * sqrt(sec(π/4)) = 1.1863
+        let ki = ki_center_crack_finite(1.0, 0.025, 0.1);
+        let f = ki / (PI * 0.025_f64).sqrt();
+        assert!((f - 1.1863).abs() < 1e-3, "F = {f}");
+        // Crack spanning the plate.
+        assert_eq!(ki_center_crack_finite(100e6, 0.05, 0.1), f64::INFINITY);
+        assert_eq!(ki_center_crack_finite(100e6, 0.08, 0.1), f64::INFINITY);
+    }
+
+    #[test]
+    fn critical_crack_length_compression_is_infinite() {
+        assert_eq!(critical_crack_length(-100e6, 50e6), f64::INFINITY);
+        assert_eq!(fracture_stress(0.0, 50e6), f64::INFINITY);
+        assert_eq!(fracture_stress(-0.01, 50e6), f64::INFINITY);
     }
 }

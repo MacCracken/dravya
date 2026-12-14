@@ -47,11 +47,28 @@ impl Lamina {
     ///
     /// Maps in-plane strain to stress for plane stress conditions:
     /// {σ1, σ2, τ12} = \[Q\] {ε1, ε2, γ12}
+    ///
+    /// Returns an all-zero matrix (with a `tracing` warning) for negative
+    /// moduli or inadmissible Poisson ratios (ν12·ν21 ≥ 1). Zero moduli are
+    /// allowed so that fully discounted plies keep their remaining stiffness.
     #[must_use]
     pub fn stiffness_matrix(&self) -> [[f64; 3]; 3] {
+        if self.e1 < 0.0 || self.e2 < 0.0 || self.g12 < 0.0 {
+            crate::warn_fallback(
+                "Lamina::stiffness_matrix",
+                "negative modulus; zeros",
+                self.e1.min(self.e2).min(self.g12),
+            );
+            return [[0.0; 3]; 3];
+        }
         let nu21 = self.nu21();
         let denom = 1.0 - self.nu12 * nu21;
-        if denom.abs() < hisab::EPSILON_F64 {
+        if denom.is_nan() || denom <= hisab::EPSILON_F64 {
+            crate::warn_fallback(
+                "Lamina::stiffness_matrix",
+                "inadmissible Poisson ratios (1 - v12*v21); zeros",
+                denom,
+            );
             return [[0.0; 3]; 3];
         }
         let q11 = self.e1 / denom;
@@ -91,7 +108,10 @@ impl Lamina {
         [[qb11, qb12, qb16], [qb12, qb22, qb26], [qb16, qb26, qb66]]
     }
 
-    /// Typical carbon/epoxy UD lamina (T300/914C class).
+    /// Carbon/epoxy UD lamina: T300/BSL914C as specified for the World-Wide
+    /// Failure Exercise (Soden, Hinton & Kaddour, *Compos. Sci. Technol.* 58,
+    /// 1998): E1 = 138 GPa, E2 = 11 GPa, G12 = 5.5 GPa, ν12 = 0.28,
+    /// Xt = 1500, Xc = 900, Yt = 27, Yc = 200, S12 = 80 MPa.
     #[must_use]
     pub fn carbon_epoxy() -> Self {
         Self {
@@ -100,11 +120,48 @@ impl Lamina {
             g12: 5.5e9,
             nu12: 0.28,
             xt: 1500e6,
-            xc: 1200e6,
-            yt: 50e6,
-            yc: 250e6,
-            s12: 70e6,
+            xc: 900e6,
+            yt: 27e6,
+            yc: 200e6,
+            s12: 80e6,
         }
+    }
+
+    /// Check that the properties describe a physical orthotropic lamina:
+    /// all moduli and strengths positive and finite, and ν12² · E2/E1 < 1.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::DravyaError::InvalidParameter`] naming the first bad field.
+    pub fn validate(&self) -> crate::Result<()> {
+        let positive = [
+            ("e1", self.e1),
+            ("e2", self.e2),
+            ("g12", self.g12),
+            ("xt", self.xt),
+            ("xc", self.xc),
+            ("yt", self.yt),
+            ("yc", self.yc),
+            ("s12", self.s12),
+        ];
+        for (name, value) in positive {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(crate::DravyaError::InvalidParameter {
+                    name,
+                    value,
+                    reason: "must be positive and finite",
+                });
+            }
+        }
+        let product = self.nu12 * self.nu21();
+        if !self.nu12.is_finite() || product >= 1.0 {
+            return Err(crate::DravyaError::InvalidParameter {
+                name: "nu12",
+                value: self.nu12,
+                reason: "requires nu12^2 * E2/E1 < 1",
+            });
+        }
+        Ok(())
     }
 
     /// Typical glass/epoxy UD lamina (E-glass/epoxy class).
@@ -194,18 +251,24 @@ pub fn abd_matrix(plies: &[Ply]) -> AbdMatrix {
 
 /// Invert the ABD matrix to get the abd compliance (lowercase).
 ///
-/// Assembles the full 6x6 ABD, inverts via hisab, and splits back into
+/// Assembles the full 6x6 ABD, inverts it (stack-allocated Gauss-Jordan with
+/// partial pivoting; singular when a pivot falls below 1e-12, as in hisab's
+/// LU), and splits back into
 /// 3x3 sub-matrices. Returns the inverse such that:
 /// ```text
-/// {ε⁰}   [a  b] {N}
-/// {κ}   = [b  d] {M}
+/// {ε⁰}   [a   b] {N}
+/// {κ}  = [bᵀ  d] {M}
 /// ```
+///
+/// `b` is the **upper-right** block. The full inverse is symmetric, so its
+/// lower-left block is `bᵀ`; `b` itself is generally *not* symmetric for
+/// unsymmetric layups, so use `bᵀ·N` (not `b·N`) for curvature from forces.
 ///
 /// Returns `None` if the matrix is singular.
 #[must_use]
 pub fn abd_inverse(abd: &AbdMatrix) -> Option<AbdMatrix> {
     // Assemble 6x6
-    let mut full: Vec<Vec<f64>> = vec![vec![0.0; 6]; 6];
+    let mut full = [[0.0; 6]; 6];
     for i in 0..3 {
         for j in 0..3 {
             full[i][j] = abd.a[i][j];
@@ -215,7 +278,7 @@ pub fn abd_inverse(abd: &AbdMatrix) -> Option<AbdMatrix> {
         }
     }
 
-    let inv = hisab::num::matrix_inverse(&full).ok()?;
+    let inv = invert_6x6(full)?;
 
     let mut a = [[0.0; 3]; 3];
     let mut b = [[0.0; 3]; 3];
@@ -272,7 +335,7 @@ pub fn max_stress_failure_index(stress: &PlyStress, lamina: &Lamina) -> f64 {
     };
     let f12 = stress.tau12.abs() / lamina.s12;
 
-    f1.max(f2).max(f12)
+    nan_max(nan_max(f1, f2), f12)
 }
 
 /// Tsai-Hill failure criterion.
@@ -325,9 +388,10 @@ pub fn tsai_wu_failure_index(stress: &PlyStress, lamina: &Lamina) -> f64 {
 /// Tsai-Wu failure criterion with custom interaction parameter f*.
 ///
 /// F12 = f* * sqrt(F11 * F22). Standard values:
-/// - f* = -0.5 (default, most common)
-/// - f* = 0.0 (conservative, no interaction)
-/// - Must satisfy |f*| <= 1.0 for a closed failure envelope.
+/// - f* = -0.5 (default, most common; generalized von Mises)
+/// - f* = 0.0 (no interaction). This is *not* uniformly conservative: it is
+///   more critical than −0.5 only when σ1·σ2 > 0.
+/// - Must satisfy |f*| < 1 (strictly) for a closed failure envelope.
 #[must_use]
 pub fn tsai_wu_failure_index_custom(stress: &PlyStress, lamina: &Lamina, f_star: f64) -> f64 {
     if lamina.xt.abs() < hisab::EPSILON_F64
@@ -437,23 +501,68 @@ pub fn max_strain_failure_index(
     } else {
         gamma12.abs() / allow.gamma12_max
     };
-    f1.max(f2).max(f12)
+    nan_max(nan_max(f1, f2), f12)
 }
 
-/// Hashin 2D failure criterion.
+/// `f64::max` that propagates NaN instead of discarding it, so an invalid
+/// stress never reads as "safe".
+#[inline]
+fn nan_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// Hashin 2D failure criterion (Hashin 1980, α = 1).
 ///
 /// Distinguishes four failure modes: fiber tension, fiber compression,
 /// matrix tension, matrix compression. Returns per-mode failure indices
 /// as `HashinResult`.
+///
+/// Matrix compression uses the common simplification S_T = Yc/2
+/// (transverse shear strength), which reduces Hashin's form to
+/// (σ2/Yc)² + (τ12/S12)².
+///
+/// With α = 1 the fiber-tension mode includes the shear term, so a
+/// shear-dominated failure with σ1 > 0 also reports fiber failure. Use
+/// [`hashin_failure_with_alpha`] with α = 0 (Hashin-Rotem) to exclude it.
+///
+/// Any zero strength makes every mode `f64::INFINITY`, as for the other criteria.
 #[must_use]
+#[inline]
 pub fn hashin_failure(stress: &PlyStress, lamina: &Lamina) -> HashinResult {
+    hashin_failure_with_alpha(stress, lamina, 1.0)
+}
+
+/// Hashin 2D failure criterion with shear-contribution factor α in the
+/// fiber-tension mode: (σ1/Xt)² + α (τ12/S12)².
+///
+/// α = 1 is Hashin (1980); α = 0 is Hashin-Rotem (1973). See [`hashin_failure`].
+#[must_use]
+#[inline]
+pub fn hashin_failure_with_alpha(stress: &PlyStress, lamina: &Lamina, alpha: f64) -> HashinResult {
+    if lamina.xt.abs() < hisab::EPSILON_F64
+        || lamina.xc.abs() < hisab::EPSILON_F64
+        || lamina.yt.abs() < hisab::EPSILON_F64
+        || lamina.yc.abs() < hisab::EPSILON_F64
+        || lamina.s12.abs() < hisab::EPSILON_F64
+    {
+        return HashinResult {
+            fiber_tension: f64::INFINITY,
+            fiber_compression: f64::INFINITY,
+            matrix_tension: f64::INFINITY,
+            matrix_compression: f64::INFINITY,
+        };
+    }
     let s1 = stress.sigma1;
     let s2 = stress.sigma2;
     let t12 = stress.tau12;
 
-    // Fiber tension (σ1 >= 0): (σ1/Xt)² + (τ12/S12)²
-    let fiber_tension = if s1 >= 0.0 {
-        (s1 / lamina.xt).powi(2) + (t12 / lamina.s12).powi(2)
+    // Fiber tension (σ1 > 0): (σ1/Xt)² + α (τ12/S12)²
+    let fiber_tension = if s1 > 0.0 {
+        (s1 / lamina.xt).powi(2) + alpha * (t12 / lamina.s12).powi(2)
     } else {
         0.0
     };
@@ -472,8 +581,8 @@ pub fn hashin_failure(stress: &PlyStress, lamina: &Lamina) -> HashinResult {
         0.0
     };
 
-    // Matrix compression (σ2 < 0): (σ2/(2*S23))² + [(Yc/(2*S23))²-1]*(σ2/Yc) + (τ12/S12)²
-    // Simplified (assuming S23 ≈ Yc/2): (σ2/Yc)² + (τ12/S12)²
+    // Matrix compression (σ2 < 0): (σ2/(2*S_T))² + [(Yc/(2*S_T))²-1]*(σ2/Yc) + (τ12/S12)²
+    // With S_T = Yc/2 the middle term vanishes: (σ2/Yc)² + (τ12/S12)²
     let matrix_compression = if s2 < 0.0 {
         (s2 / lamina.yc).powi(2) + (t12 / lamina.s12).powi(2)
     } else {
@@ -504,14 +613,28 @@ pub struct HashinResult {
 }
 
 impl HashinResult {
-    /// Maximum failure index across all modes.
+    /// Maximum failure index across all modes (NaN if any mode is NaN).
     #[must_use]
     #[inline]
     pub fn max_index(&self) -> f64 {
-        self.fiber_tension
-            .max(self.fiber_compression)
-            .max(self.matrix_tension)
-            .max(self.matrix_compression)
+        nan_max(
+            nan_max(self.fiber_tension, self.fiber_compression),
+            nan_max(self.matrix_tension, self.matrix_compression),
+        )
+    }
+
+    /// Larger of the two fiber-mode indices.
+    #[must_use]
+    #[inline]
+    pub fn fiber_index(&self) -> f64 {
+        nan_max(self.fiber_tension, self.fiber_compression)
+    }
+
+    /// Larger of the two matrix-mode indices.
+    #[must_use]
+    #[inline]
+    pub fn matrix_index(&self) -> f64 {
+        nan_max(self.matrix_tension, self.matrix_compression)
     }
 
     /// Whether any mode has failed.
@@ -546,16 +669,98 @@ impl Default for DegradationFactors {
     }
 }
 
+/// Ply stresses at the bottom and top face of every ply, in material
+/// coordinates, for laminate force resultants `forces` = (Nx, Ny, Nxy) in N/m
+/// and moment resultants `moments` = (Mx, My, Mxy) in N.
+///
+/// Uses the full ABD inverse, so bending-extension coupling (B ≠ 0 for
+/// unsymmetric layups) is included: ε(z) = ε⁰ + z·κ with
+/// ε⁰ = a·N + b·M and κ = bᵀ·N + d·M.
+///
+/// Returns `None` if the ABD matrix is singular (e.g. no plies).
+#[must_use]
+pub fn laminate_ply_stresses(
+    plies: &[Ply],
+    forces: [f64; 3],
+    moments: [f64; 3],
+) -> Option<Vec<(PlyStress, PlyStress)>> {
+    let faces = laminate_face_stresses(plies, forces, moments)?;
+    Some(
+        plies
+            .iter()
+            .zip(faces)
+            .map(|(ply, (bot, top))| {
+                (
+                    transform_stress_to_material(bot[0], bot[1], bot[2], ply.angle),
+                    transform_stress_to_material(top[0], top[1], top[2], ply.angle),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Laminate-frame stresses (σx, σy, τxy) at the bottom and top of each ply.
+fn laminate_face_stresses(
+    plies: &[Ply],
+    forces: [f64; 3],
+    moments: [f64; 3],
+) -> Option<Vec<([f64; 3], [f64; 3])>> {
+    let abd = abd_matrix(plies);
+    let inv = abd_inverse(&abd)?;
+    let a_n = mat3_vec3_mul(&inv.a, &forces);
+    let b_m = mat3_vec3_mul(&inv.b, &moments);
+    let bt_n = mat3t_vec3_mul(&inv.b, &forces);
+    let d_m = mat3_vec3_mul(&inv.d, &moments);
+    let eps0 = [a_n[0] + b_m[0], a_n[1] + b_m[1], a_n[2] + b_m[2]];
+    let kappa = [bt_n[0] + d_m[0], bt_n[1] + d_m[1], bt_n[2] + d_m[2]];
+
+    let total_thickness: f64 = plies.iter().map(|p| p.thickness).sum();
+    let mut z_bot = -total_thickness / 2.0;
+    let mut out = Vec::with_capacity(plies.len());
+    for ply in plies {
+        let z_top = z_bot + ply.thickness;
+        let qbar = ply.lamina.transformed_stiffness(ply.angle);
+        let at = |z: f64| {
+            let eps = [
+                eps0[0] + z * kappa[0],
+                eps0[1] + z * kappa[1],
+                eps0[2] + z * kappa[2],
+            ];
+            mat3_vec3_mul(&qbar, &eps)
+        };
+        out.push((at(z_bot), at(z_top)));
+        z_bot = z_top;
+    }
+    Some(out)
+}
+
+/// Outcome of [`progressive_failure_detailed`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ProgressiveFailureResult {
+    /// Plies with degraded properties.
+    pub plies: Vec<Ply>,
+    /// Number of analysis passes performed.
+    pub iterations: usize,
+    /// `true` when a pass found no new failure before `max_iterations` was
+    /// reached (the damage state is in equilibrium with the load).
+    pub converged: bool,
+    /// `true` when the laminate can no longer carry the load: every ply has
+    /// failed in a fiber mode, or the degraded ABD matrix became singular.
+    pub collapsed: bool,
+    /// Per-ply fiber-mode failure flags.
+    pub fiber_failed: Vec<bool>,
+    /// Per-ply matrix-mode failure flags.
+    pub matrix_failed: Vec<bool>,
+}
+
 /// Perform progressive failure analysis on a laminate under given stress.
 ///
-/// Iteratively checks each ply for Hashin failure, degrades failed plies,
-/// recomputes the ABD matrix, and repeats until no new failures occur
-/// or the laminate fails catastrophically.
+/// Convenience wrapper around [`progressive_failure_detailed`] that returns
+/// only the degraded plies and the number of iterations. Use the detailed form
+/// to tell convergence apart from hitting `max_iterations` or collapse.
 ///
 /// `laminate_stress` is (Nx, Ny, Nxy) in N/m.
-///
-/// Returns the degraded plies and the number of iterations taken.
-/// If all plies fail, returns the fully degraded state.
 #[must_use]
 pub fn progressive_failure(
     plies: &[Ply],
@@ -563,88 +768,139 @@ pub fn progressive_failure(
     degradation: &DegradationFactors,
     max_iterations: usize,
 ) -> (Vec<Ply>, usize) {
-    let mut current_plies: Vec<Ply> = plies.to_vec();
-    let mut failed: Vec<bool> = vec![false; plies.len()];
+    let r = progressive_failure_detailed(plies, laminate_stress, degradation, max_iterations);
+    (r.plies, r.iterations)
+}
+
+/// Progressive (ply-discount) failure analysis with Hashin criteria.
+///
+/// Each pass recomputes the ABD matrix, finds ply stresses at both faces of
+/// every ply (including bending-extension coupling, see
+/// [`laminate_ply_stresses`]), and degrades plies whose fiber or matrix mode
+/// newly reaches 1.0:
+///
+/// - fiber failure: E1, E2, G12 × `degradation.fiber`
+/// - matrix failure: E2, G12 × `degradation.matrix`
+///
+/// Every ply is re-checked on every pass, so a ply that first fails in the
+/// matrix can later fail in the fiber direction; each mode degrades a ply at
+/// most once. The analysis stops when a pass finds no new failure, when the
+/// ABD matrix becomes singular, or after `max_iterations` passes.
+///
+/// `laminate_stress` is (Nx, Ny, Nxy) in N/m; moments are zero.
+#[must_use]
+pub fn progressive_failure_detailed(
+    plies: &[Ply],
+    laminate_stress: [f64; 3],
+    degradation: &DegradationFactors,
+    max_iterations: usize,
+) -> ProgressiveFailureResult {
+    let n = plies.len();
+    let mut current: Vec<Ply> = plies.to_vec();
+    let mut fiber_failed = vec![false; n];
+    let mut matrix_failed = vec![false; n];
 
     for iteration in 1..=max_iterations {
-        let abd = abd_matrix(&current_plies);
-
-        // Invert ABD to get strains from forces (simplified: use A-inverse only for membrane)
-        let a_inv = invert_3x3(&abd.a);
-        let a_inv = match a_inv {
-            Some(inv) => inv,
-            None => return (current_plies, iteration),
+        let Some(faces) = laminate_ply_stresses(&current, laminate_stress, [0.0; 3]) else {
+            return ProgressiveFailureResult {
+                plies: current,
+                iterations: iteration,
+                converged: false,
+                collapsed: true,
+                fiber_failed,
+                matrix_failed,
+            };
         };
 
-        // Mid-plane strains: ε = A⁻¹ N
-        let eps0 = mat3_vec3_mul(&a_inv, &laminate_stress);
-
         let mut new_failure = false;
-        for (i, ply) in current_plies.iter_mut().enumerate() {
-            if failed[i] {
-                continue;
-            }
-            // Ply stress in material coordinates
-            let qbar = ply.lamina.transformed_stiffness(ply.angle);
-            let sig_x = qbar[0][0] * eps0[0] + qbar[0][1] * eps0[1] + qbar[0][2] * eps0[2];
-            let sig_y = qbar[1][0] * eps0[0] + qbar[1][1] * eps0[1] + qbar[1][2] * eps0[2];
-            let tau_xy = qbar[2][0] * eps0[0] + qbar[2][1] * eps0[1] + qbar[2][2] * eps0[2];
+        for (i, (ply, (bot, top))) in current.iter_mut().zip(faces).enumerate() {
+            let h_bot = hashin_failure(&bot, &ply.lamina);
+            let h_top = hashin_failure(&top, &ply.lamina);
+            let fiber = nan_max(h_bot.fiber_index(), h_top.fiber_index());
+            let matrix = nan_max(h_bot.matrix_index(), h_top.matrix_index());
 
-            let ps = transform_stress_to_material(sig_x, sig_y, tau_xy, ply.angle);
-            let hashin = hashin_failure(&ps, &ply.lamina);
-
-            if hashin.is_failed() {
-                failed[i] = true;
+            if !fiber_failed[i] && fiber >= 1.0 {
+                fiber_failed[i] = true;
                 new_failure = true;
-                // Degrade the failed ply
-                if hashin.fiber_tension >= 1.0 || hashin.fiber_compression >= 1.0 {
-                    ply.lamina.e1 *= degradation.fiber;
-                    ply.lamina.e2 *= degradation.fiber;
-                    ply.lamina.g12 *= degradation.fiber;
-                }
-                if hashin.matrix_tension >= 1.0 || hashin.matrix_compression >= 1.0 {
-                    ply.lamina.e2 *= degradation.matrix;
-                    ply.lamina.g12 *= degradation.matrix;
-                }
+                ply.lamina.e1 *= degradation.fiber;
+                ply.lamina.e2 *= degradation.fiber;
+                ply.lamina.g12 *= degradation.fiber;
+            }
+            if !matrix_failed[i] && matrix >= 1.0 {
+                matrix_failed[i] = true;
+                new_failure = true;
+                ply.lamina.e2 *= degradation.matrix;
+                ply.lamina.g12 *= degradation.matrix;
             }
         }
 
         if !new_failure {
-            return (current_plies, iteration);
+            let collapsed = n > 0 && fiber_failed.iter().all(|&f| f);
+            return ProgressiveFailureResult {
+                plies: current,
+                iterations: iteration,
+                converged: true,
+                collapsed,
+                fiber_failed,
+                matrix_failed,
+            };
         }
     }
 
-    (current_plies, max_iterations)
+    let collapsed = n > 0 && fiber_failed.iter().all(|&f| f);
+    ProgressiveFailureResult {
+        plies: current,
+        iterations: max_iterations,
+        converged: false,
+        collapsed,
+        fiber_failed,
+        matrix_failed,
+    }
 }
 
-/// Invert a 3x3 matrix (for ABD sub-matrix inversion).
-fn invert_3x3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
-    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-
-    if det.abs() < hisab::EPSILON_F64 {
-        return None;
+/// Invert a 6x6 matrix by Gauss-Jordan elimination with partial pivoting.
+///
+/// Stack-only (no allocation). Returns `None` when the largest available
+/// pivot is below `hisab::EPSILON_F64` (the same test hisab's LU uses) or
+/// not finite.
+fn invert_6x6(mut m: [[f64; 6]; 6]) -> Option<[[f64; 6]; 6]> {
+    let mut inv = [[0.0; 6]; 6];
+    for (i, row) in inv.iter_mut().enumerate() {
+        row[i] = 1.0;
     }
-
-    let inv_det = 1.0 / det;
-    Some([
-        [
-            (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * inv_det,
-            (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * inv_det,
-            (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv_det,
-        ],
-        [
-            (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * inv_det,
-            (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv_det,
-            (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * inv_det,
-        ],
-        [
-            (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * inv_det,
-            (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * inv_det,
-            (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv_det,
-        ],
-    ])
+    for col in 0..6 {
+        let (pivot_row, pivot_abs) =
+            (col..6)
+                .map(|r| (r, m[r][col].abs()))
+                .fold(
+                    (col, -1.0),
+                    |best, cur| if cur.1 > best.1 { cur } else { best },
+                );
+        if !pivot_abs.is_finite() || pivot_abs < hisab::EPSILON_F64 {
+            return None;
+        }
+        m.swap(col, pivot_row);
+        inv.swap(col, pivot_row);
+        let p = 1.0 / m[col][col];
+        for k in 0..6 {
+            m[col][k] *= p;
+            inv[col][k] *= p;
+        }
+        let (m_col, inv_col) = (m[col], inv[col]);
+        for r in 0..6 {
+            if r == col {
+                continue;
+            }
+            let f = m[r][col];
+            if f != 0.0 {
+                for k in 0..6 {
+                    m[r][k] -= f * m_col[k];
+                    inv[r][k] -= f * inv_col[k];
+                }
+            }
+        }
+    }
+    Some(inv)
 }
 
 /// Multiply 3x3 matrix by 3-vector.
@@ -653,6 +909,15 @@ fn mat3_vec3_mul(m: &[[f64; 3]; 3], v: &[f64; 3]) -> [f64; 3] {
         m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
         m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+/// mᵀ · v for a 3x3 matrix.
+fn mat3t_vec3_mul(m: &[[f64; 3]; 3], v: &[f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2],
+        m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2],
+        m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2],
     ]
 }
 
@@ -1059,12 +1324,13 @@ mod tests {
         let abd = abd_matrix(&plies);
         let inv = abd_inverse(&abd).expect("should be invertible");
         // A * a should approximate identity (for symmetric laminate, B≈0)
-        for i in 0..3 {
+        for (i, a_row) in abd.a.iter().enumerate() {
             for j in 0..3 {
-                let mut product = 0.0;
-                for k in 0..3 {
-                    product += abd.a[i][k] * inv.a[k][j];
-                }
+                let product: f64 = a_row
+                    .iter()
+                    .zip(inv.a.iter())
+                    .map(|(a_ik, inv_row)| a_ik * inv_row[j])
+                    .sum();
                 let expected = if i == j { 1.0 } else { 0.0 };
                 assert!(
                     (product - expected).abs() < 0.01,
@@ -1265,6 +1531,220 @@ mod tests {
         assert!(
             (fi_default - fi_zero).abs() > hisab::EPSILON_F64,
             "different f* should give different results"
+        );
+    }
+
+    // --- 1.2.1 audit regressions ---
+
+    fn ply(angle: f64) -> Ply {
+        Ply {
+            lamina: Lamina::carbon_epoxy(),
+            angle,
+            thickness: 0.000125,
+        }
+    }
+
+    /// ∫σ dz and ∫σ·z dz over the laminate, exact for stress linear in each ply.
+    fn resultants(plies: &[Ply], faces: &[([f64; 3], [f64; 3])]) -> ([f64; 3], [f64; 3]) {
+        let total: f64 = plies.iter().map(|p| p.thickness).sum();
+        let mut z_b = -total / 2.0;
+        let (mut n, mut m) = ([0.0; 3], [0.0; 3]);
+        for (p, (bot, top)) in plies.iter().zip(faces) {
+            let z_t = z_b + p.thickness;
+            let t = p.thickness;
+            for k in 0..3 {
+                n[k] += (bot[k] + top[k]) / 2.0 * t;
+                m[k] += t / 6.0 * (bot[k] * (2.0 * z_b + z_t) + top[k] * (z_b + 2.0 * z_t));
+            }
+            z_b = z_t;
+        }
+        (n, m)
+    }
+
+    #[test]
+    fn unsymmetric_ply_stresses_satisfy_equilibrium() {
+        // [0/90] is unsymmetric (B != 0): Nx alone also bends the laminate.
+        let plies = vec![ply(0.0), ply(PI / 2.0)];
+        let forces = [1e5, 0.0, 0.0];
+        let faces = laminate_face_stresses(&plies, forces, [0.0; 3]).unwrap();
+        let (n, m) = resultants(&plies, &faces);
+        assert!((n[0] - 1e5).abs() / 1e5 < 1e-9, "Nx = {}", n[0]);
+        assert!(n[1].abs() < 1e-4 && n[2].abs() < 1e-4, "{n:?}");
+        for mk in m {
+            assert!(mk.abs() < 1e-6, "moment must vanish, got {m:?}");
+        }
+        // Curvature makes the faces of a ply differ.
+        let (bot, top) = faces[0];
+        assert!((bot[0] - top[0]).abs() > 1e6);
+    }
+
+    #[test]
+    fn unsymmetric_with_moments_satisfies_equilibrium() {
+        let plies = vec![ply(0.0), ply(PI / 4.0), ply(PI / 2.0)];
+        let forces = [2e4, -1e4, 5e3];
+        let moments = [3.0, -1.0, 0.5];
+        let faces = laminate_face_stresses(&plies, forces, moments).unwrap();
+        let (n, m) = resultants(&plies, &faces);
+        for k in 0..3 {
+            assert!(
+                (n[k] - forces[k]).abs() < 1e-6 * 2e4,
+                "N{k}: {} vs {}",
+                n[k],
+                forces[k]
+            );
+            assert!(
+                (m[k] - moments[k]).abs() < 1e-9 * 1e3,
+                "M{k}: {} vs {}",
+                m[k],
+                moments[k]
+            );
+        }
+    }
+
+    #[test]
+    fn symmetric_laminate_faces_equal() {
+        let plies = vec![ply(0.0), ply(PI / 2.0), ply(PI / 2.0), ply(0.0)];
+        let stresses = laminate_ply_stresses(&plies, [1e5, 2e4, 0.0], [0.0; 3]).unwrap();
+        for (bot, top) in stresses {
+            assert!((bot.sigma1 - top.sigma1).abs() < 1e-3 * bot.sigma1.abs().max(1.0));
+            assert!((bot.sigma2 - top.sigma2).abs() < 1e-3 * bot.sigma2.abs().max(1.0));
+        }
+        assert!(laminate_ply_stresses(&[], [1e5, 0.0, 0.0], [0.0; 3]).is_none());
+    }
+
+    #[test]
+    fn progressive_failure_detects_fiber_after_matrix() {
+        // [0/90]s under equal biaxial load: every ply cracks in the matrix
+        // first; after load redistribution the fibers fail as well.
+        let plies = vec![ply(0.0), ply(PI / 2.0), ply(PI / 2.0), ply(0.0)];
+        let r = progressive_failure_detailed(
+            &plies,
+            [400e3, 400e3, 0.0],
+            &DegradationFactors::default(),
+            20,
+        );
+        assert!(r.converged);
+        assert!(r.matrix_failed.iter().all(|&f| f), "{:?}", r.matrix_failed);
+        assert!(r.fiber_failed.iter().all(|&f| f), "{:?}", r.fiber_failed);
+        assert!(r.collapsed);
+        for p in &r.plies {
+            assert!(
+                p.lamina.e1 < 0.1 * 138e9,
+                "fiber stiffness must be discounted"
+            );
+        }
+    }
+
+    #[test]
+    fn progressive_failure_reports_non_convergence() {
+        let plies = vec![ply(0.0), ply(PI / 2.0), ply(PI / 2.0), ply(0.0)];
+        let r = progressive_failure_detailed(
+            &plies,
+            [400e3, 400e3, 0.0],
+            &DegradationFactors::default(),
+            1,
+        );
+        assert_eq!(r.iterations, 1);
+        assert!(!r.converged, "one pass with new damage has not converged");
+        let low = progressive_failure_detailed(
+            &plies,
+            [1e3, 0.0, 0.0],
+            &DegradationFactors::default(),
+            1,
+        );
+        assert!(low.converged && !low.collapsed);
+        assert!(
+            low.fiber_failed
+                .iter()
+                .chain(&low.matrix_failed)
+                .all(|&f| !f)
+        );
+    }
+
+    #[test]
+    fn hashin_zero_strength_is_failure_not_nan() {
+        let mut l = Lamina::carbon_epoxy();
+        l.s12 = 0.0;
+        let h = hashin_failure(
+            &PlyStress {
+                sigma1: 2000e6,
+                sigma2: 0.0,
+                tau12: 0.0,
+            },
+            &l,
+        );
+        assert_eq!(h.fiber_tension, f64::INFINITY);
+        assert!(h.is_failed());
+    }
+
+    #[test]
+    fn hashin_pure_shear_is_not_fiber_failure() {
+        let l = Lamina::carbon_epoxy();
+        let ps = PlyStress {
+            sigma1: 0.0,
+            sigma2: 0.0,
+            tau12: l.s12,
+        };
+        let h = hashin_failure(&ps, &l);
+        assert_eq!(h.fiber_tension, 0.0);
+        assert!((h.matrix_tension - 1.0).abs() < 1e-12);
+        // Hashin-Rotem excludes shear from fiber tension even with σ1 > 0.
+        let ps = PlyStress {
+            sigma1: 100e6,
+            sigma2: 0.0,
+            tau12: l.s12,
+        };
+        let rotem = hashin_failure_with_alpha(&ps, &l, 0.0);
+        let h80 = hashin_failure(&ps, &l);
+        assert!((rotem.fiber_tension - (100e6 / l.xt).powi(2)).abs() < 1e-12);
+        assert!(h80.fiber_tension > 1.0);
+    }
+
+    #[test]
+    fn failure_indices_propagate_nan() {
+        let l = Lamina::carbon_epoxy();
+        let ps = PlyStress {
+            sigma1: f64::NAN,
+            sigma2: 1e6,
+            tau12: 1e6,
+        };
+        assert!(max_stress_failure_index(&ps, &l).is_nan());
+        let h = HashinResult {
+            fiber_tension: f64::NAN,
+            fiber_compression: 0.0,
+            matrix_tension: 0.5,
+            matrix_compression: 0.0,
+        };
+        assert!(h.max_index().is_nan());
+    }
+
+    #[test]
+    fn lamina_validate_and_inadmissible_stiffness() {
+        assert!(Lamina::carbon_epoxy().validate().is_ok());
+        assert!(Lamina::glass_epoxy().validate().is_ok());
+        let mut bad = Lamina::carbon_epoxy();
+        bad.e1 = 1e9;
+        bad.e2 = 10e9;
+        bad.nu12 = 0.5; // nu12^2 * E2/E1 = 2.5
+        assert!(bad.validate().is_err());
+        assert!(bad.stiffness_matrix().iter().flatten().all(|&x| x == 0.0));
+        let mut neg = Lamina::carbon_epoxy();
+        neg.yt = -1.0;
+        assert!(neg.validate().is_err());
+        // A fully matrix-discounted ply keeps its fiber stiffness.
+        let mut cracked = Lamina::carbon_epoxy();
+        cracked.e2 = 0.0;
+        cracked.g12 = 0.0;
+        let q = cracked.stiffness_matrix();
+        assert!((q[0][0] - 138e9).abs() < 1.0);
+    }
+
+    #[test]
+    fn carbon_epoxy_matches_wwfe_t300_914c() {
+        let l = Lamina::carbon_epoxy();
+        assert_eq!(
+            (l.xt, l.xc, l.yt, l.yc, l.s12),
+            (1500e6, 900e6, 27e6, 200e6, 80e6)
         );
     }
 }

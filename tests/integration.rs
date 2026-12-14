@@ -127,9 +127,9 @@ fn fracture_assessment_workflow() {
     let j = fracture::j_integral_mode_i(ki, 200e9, 0.30);
     assert!(j > 0.0);
 
-    // Paris law life prediction
-    let life = paris_law_life(1e-11, 3.0, 100e6, 0.005, 0.02, 1000);
-    assert!(life > 0.0 && life.is_finite());
+    // Paris law life prediction (C in m/cycle/(MPa√m)^m, so Δσ in MPa)
+    let life = paris_law_life(1e-11, 3.0, 100.0, 0.005, 0.02, 1000);
+    assert!(life > 1e5 && life.is_finite(), "got {life}");
 }
 
 // --- Fatigue workflow ---

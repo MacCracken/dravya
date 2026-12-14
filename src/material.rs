@@ -29,7 +29,8 @@ pub struct Material {
 impl Material {
     /// Create a validated material.
     ///
-    /// Checks: E > 0, -1 < v < 0.5, sigma_y >= 0, UTS >= sigma_y, rho > 0.
+    /// Checks: E > 0, -1 < v < 0.5, sigma_y >= 0, UTS >= sigma_y, rho > 0,
+    /// alpha finite. NaN and infinite values are rejected for every field.
     pub fn new(
         name: impl Into<Cow<'static, str>>,
         youngs_modulus: f64,
@@ -39,39 +40,46 @@ impl Material {
         density: f64,
         thermal_expansion: f64,
     ) -> crate::Result<Self> {
-        if youngs_modulus <= 0.0 {
+        if !(youngs_modulus.is_finite() && youngs_modulus > 0.0) {
             return Err(crate::DravyaError::InvalidParameter {
                 name: "youngs_modulus",
                 value: youngs_modulus,
-                reason: "must be positive",
+                reason: "must be positive and finite",
             });
         }
-        if poisson_ratio <= -1.0 || poisson_ratio >= 0.5 {
+        if !(poisson_ratio > -1.0 && poisson_ratio < 0.5) {
             return Err(crate::DravyaError::InvalidParameter {
                 name: "poisson_ratio",
                 value: poisson_ratio,
                 reason: "must be in (-1, 0.5)",
             });
         }
-        if yield_strength < 0.0 {
+        if !(yield_strength.is_finite() && yield_strength >= 0.0) {
             return Err(crate::DravyaError::InvalidParameter {
                 name: "yield_strength",
                 value: yield_strength,
-                reason: "must be non-negative",
+                reason: "must be non-negative and finite",
             });
         }
-        if ultimate_tensile_strength < yield_strength {
+        if !(ultimate_tensile_strength.is_finite() && ultimate_tensile_strength >= yield_strength) {
             return Err(crate::DravyaError::InvalidParameter {
                 name: "ultimate_tensile_strength",
                 value: ultimate_tensile_strength,
-                reason: "must be >= yield_strength",
+                reason: "must be finite and >= yield_strength",
             });
         }
-        if density <= 0.0 {
+        if !(density.is_finite() && density > 0.0) {
             return Err(crate::DravyaError::InvalidParameter {
                 name: "density",
                 value: density,
-                reason: "must be positive",
+                reason: "must be positive and finite",
+            });
+        }
+        if !thermal_expansion.is_finite() {
+            return Err(crate::DravyaError::InvalidParameter {
+                name: "thermal_expansion",
+                value: thermal_expansion,
+                reason: "must be finite",
             });
         }
         Ok(Self {
@@ -113,7 +121,13 @@ impl Material {
         self.thermal_expansion * delta_t
     }
 
-    /// Thermal stress under full constraint: sigma = E * alpha * dT.
+    /// Thermal stress magnitude under full uniaxial constraint: E * alpha * dT.
+    ///
+    /// Sign convention: this returns `E·α·ΔT` (positive for heating). The actual
+    /// stress in a bar fully restrained against expansion is `−E·α·ΔT`
+    /// (compressive on heating, tensile on cooling); negate the result when a
+    /// tension-positive stress is needed. For the signed, fully 3D-constrained
+    /// case use `thermal::constrained_thermal_stress` (feature `thermal`).
     #[must_use]
     #[inline]
     pub fn thermal_stress(&self, delta_t: f64) -> f64 {
@@ -335,7 +349,11 @@ impl Default for Material {
 ///
 /// Stores material properties at discrete temperatures and linearly
 /// interpolates for arbitrary temperature queries.
+///
+/// Deserialization goes through [`TempDependentMaterial::new`], so an empty
+/// table or non-finite temperatures are rejected and points are re-sorted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "TempDependentMaterialData")]
 pub struct TempDependentMaterial {
     /// Material name / identifier.
     pub name: Cow<'static, str>,
@@ -347,7 +365,8 @@ pub struct TempDependentMaterial {
 impl TempDependentMaterial {
     /// Create from a set of (temperature, material) data points.
     ///
-    /// Points will be sorted by temperature. At least one point is required.
+    /// Points will be sorted by temperature. At least one point is required,
+    /// and every temperature must be finite.
     pub fn new(
         name: impl Into<Cow<'static, str>>,
         mut points: Vec<(f64, Material)>,
@@ -357,7 +376,14 @@ impl TempDependentMaterial {
                 "at least one temperature point required".into(),
             ));
         }
-        points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some(&(temp, _)) = points.iter().find(|(t, _)| !t.is_finite()) {
+            return Err(crate::DravyaError::InvalidParameter {
+                name: "temperature",
+                value: temp,
+                reason: "must be finite",
+            });
+        }
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
         Ok(Self {
             name: name.into(),
             points,
@@ -367,15 +393,25 @@ impl TempDependentMaterial {
     /// Interpolate material properties at the given temperature (K).
     ///
     /// Clamps to the nearest data point if outside the defined range.
+    /// A NaN temperature returns the highest-temperature point (with a warning).
     #[must_use]
     pub fn at_temperature(&self, temp: f64) -> Material {
+        // Invariant: `points` is non-empty (enforced by `new` and deserialization).
         if self.points.len() == 1 {
             return self.points[0].1.clone();
         }
-
-        // Clamp to range
         let first = &self.points[0];
         let last = &self.points[self.points.len() - 1];
+        if temp.is_nan() {
+            crate::warn_fallback(
+                "TempDependentMaterial::at_temperature",
+                "NaN temperature; clamping high",
+                temp,
+            );
+            return last.1.clone();
+        }
+
+        // Clamp to range
         if temp <= first.0 {
             return first.1.clone();
         }
@@ -383,21 +419,24 @@ impl TempDependentMaterial {
             return last.1.clone();
         }
 
-        // Find bracketing interval
-        for window in self.points.windows(2) {
-            let (t_lo, m_lo) = &window[0];
-            let (t_hi, m_hi) = &window[1];
-            if temp >= *t_lo && temp <= *t_hi {
+        // Bracketing interval: first.0 < temp < last.0, so the first point
+        // with t >= temp has index 1 <= hi <= len - 1 and t_lo < temp <= t_hi.
+        // (A linear scan beats binary search for typical tables of < ~20 points.)
+        let hi = self
+            .points
+            .iter()
+            .position(|(t, _)| *t >= temp)
+            .unwrap_or(self.points.len() - 1);
+        match (self.points.get(hi.wrapping_sub(1)), self.points.get(hi)) {
+            (Some((t_lo, m_lo)), Some((t_hi, m_hi))) => {
                 let dt = t_hi - t_lo;
                 if dt.abs() < hisab::EPSILON_F64 {
                     return m_lo.clone();
                 }
-                let t = (temp - t_lo) / dt;
-                return Self::lerp_material(m_lo, m_hi, t);
+                Self::lerp_material(m_lo, m_hi, (temp - t_lo) / dt)
             }
+            _ => last.1.clone(),
         }
-
-        last.1.clone()
     }
 
     /// Temperature range covered by the data.
@@ -420,6 +459,21 @@ impl TempDependentMaterial {
             density: lerp(a.density, b.density),
             thermal_expansion: lerp(a.thermal_expansion, b.thermal_expansion),
         }
+    }
+}
+
+/// Serialized form of [`TempDependentMaterial`], validated on deserialization.
+#[derive(Deserialize)]
+struct TempDependentMaterialData {
+    name: Cow<'static, str>,
+    points: Vec<(f64, Material)>,
+}
+
+impl TryFrom<TempDependentMaterialData> for TempDependentMaterial {
+    type Error = crate::DravyaError;
+
+    fn try_from(data: TempDependentMaterialData) -> crate::Result<Self> {
+        Self::new(data.name, data.points)
     }
 }
 
@@ -689,5 +743,95 @@ mod tests {
             m_600.youngs_modulus < m_400.youngs_modulus,
             "E should decrease with temperature"
         );
+    }
+
+    // --- Validation hardening ---
+
+    #[test]
+    fn new_rejects_nan_and_inf() {
+        let nan = f64::NAN;
+        let inf = f64::INFINITY;
+        assert!(Material::new("Bad", nan, 0.3, 250e6, 400e6, 7850.0, 12e-6).is_err());
+        assert!(Material::new("Bad", inf, 0.3, 250e6, 400e6, 7850.0, 12e-6).is_err());
+        assert!(Material::new("Bad", 200e9, nan, 250e6, 400e6, 7850.0, 12e-6).is_err());
+        assert!(Material::new("Bad", 200e9, 0.3, nan, 400e6, 7850.0, 12e-6).is_err());
+        assert!(Material::new("Bad", 200e9, 0.3, 250e6, nan, 7850.0, 12e-6).is_err());
+        assert!(Material::new("Bad", 200e9, 0.3, 250e6, inf, 7850.0, 12e-6).is_err());
+        assert!(Material::new("Bad", 200e9, 0.3, 250e6, 400e6, nan, 12e-6).is_err());
+        assert!(Material::new("Bad", 200e9, 0.3, 250e6, 400e6, 7850.0, nan).is_err());
+        assert!(Material::new("Bad", 200e9, 0.3, 250e6, 400e6, 7850.0, inf).is_err());
+    }
+
+    #[test]
+    fn all_presets_pass_validation() {
+        for m in [
+            Material::steel(),
+            Material::aluminum(),
+            Material::copper(),
+            Material::titanium(),
+            Material::glass(),
+            Material::rubber(),
+            Material::concrete(),
+            Material::wood_oak(),
+            Material::carbon_fiber(),
+            Material::stainless_steel_304(),
+            Material::cast_iron(),
+            Material::brass(),
+            Material::hdpe(),
+        ] {
+            let checked = Material::new(
+                m.name.clone(),
+                m.youngs_modulus,
+                m.poisson_ratio,
+                m.yield_strength,
+                m.ultimate_tensile_strength,
+                m.density,
+                m.thermal_expansion,
+            );
+            assert!(checked.is_ok(), "{} preset fails Material::new", m.name);
+        }
+    }
+
+    #[test]
+    fn temp_dependent_rejects_nan_temperature() {
+        let r = TempDependentMaterial::new(
+            "Steel",
+            vec![(293.0, Material::steel()), (f64::NAN, Material::steel())],
+        );
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn temp_dependent_nan_query_does_not_panic() {
+        let mut hot = Material::steel();
+        hot.youngs_modulus = 150e9;
+        let tdm =
+            TempDependentMaterial::new("Steel", vec![(293.0, Material::steel()), (800.0, hot)])
+                .unwrap();
+        let m = tdm.at_temperature(f64::NAN);
+        assert_eq!(m.youngs_modulus, 150e9);
+    }
+
+    #[test]
+    fn temp_dependent_deserialize_empty_is_error() {
+        // Before 1.2.1 this deserialized and then panicked in at_temperature.
+        let json = r#"{"name":"Empty","points":[]}"#;
+        let r: std::result::Result<TempDependentMaterial, _> = serde_json::from_str(json);
+        assert!(r.is_err(), "empty table must not deserialize");
+    }
+
+    #[test]
+    fn temp_dependent_deserialize_sorts_points() {
+        let mut hot = Material::steel();
+        hot.youngs_modulus = 150e9;
+        let tdm =
+            TempDependentMaterial::new("Steel", vec![(293.0, Material::steel()), (800.0, hot)])
+                .unwrap();
+        let mut value = serde_json::to_value(&tdm).unwrap();
+        value["points"].as_array_mut().unwrap().reverse();
+        let back: TempDependentMaterial = serde_json::from_value(value).unwrap();
+        assert_eq!(back.temperature_range(), (293.0, 800.0));
+        let mid = back.at_temperature(546.5);
+        assert!((mid.youngs_modulus - 175e9).abs() < 1e6);
     }
 }

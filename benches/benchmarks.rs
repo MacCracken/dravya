@@ -1,4 +1,5 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
+use std::hint::black_box;
 
 fn bench_von_mises(c: &mut Criterion) {
     let s = dravya::stress::StressTensor::new(100e6, 50e6, 30e6, 20e6, 10e6, 5e6);
@@ -205,7 +206,17 @@ criterion_group!(
     bench_transform_ply_stress,
     bench_iso_hardening,
     bench_rainflow,
-    bench_neuber_ro
+    bench_neuber_ro,
+    bench_bending_stress_thin_strip,
+    bench_temp_dependent_at_temperature,
+    bench_paris_law_life,
+    bench_ki_crack_at_hole,
+    bench_rainflow_periodic,
+    bench_extract_turning_points,
+    bench_hashin,
+    bench_progressive_failure,
+    bench_kin_hardening_cycle,
+    bench_ramberg_osgood_stress_large_n
 );
 criterion_main!(benches);
 
@@ -286,6 +297,133 @@ fn bench_neuber_ro(c: &mut Criterion) {
                 black_box(200e9),
                 black_box(1000e6),
                 black_box(10.0),
+                1e-6,
+                50,
+            )
+        });
+    });
+}
+
+// --- 1.2.1 audit benchmarks (APIs unchanged since 1.2.0, so A/B comparable) ---
+
+fn bench_bending_stress_thin_strip(c: &mut Criterion) {
+    let i = dravya::beam::moment_of_inertia_rect(0.01, 0.001);
+    c.bench_function("beam/bending_stress_thin_strip", |b| {
+        b.iter(|| dravya::beam::bending_stress(black_box(1.0), black_box(0.0005), black_box(i)));
+    });
+}
+
+fn bench_temp_dependent_at_temperature(c: &mut Criterion) {
+    let points: Vec<(f64, dravya::Material)> = (0..8)
+        .map(|k| {
+            let mut m = dravya::Material::steel();
+            m.youngs_modulus = 200e9 - 10e9 * k as f64;
+            (293.0 + 100.0 * k as f64, m)
+        })
+        .collect();
+    let tdm = dravya::TempDependentMaterial::new("Steel", points).unwrap();
+    c.bench_function("material/temp_dependent_at_temperature", |b| {
+        b.iter(|| tdm.at_temperature(black_box(812.0)));
+    });
+}
+
+fn bench_paris_law_life(c: &mut Criterion) {
+    c.bench_function("fracture/paris_law_life", |b| {
+        b.iter(|| {
+            dravya::fracture::paris_law_life(
+                black_box(1e-11),
+                black_box(3.0),
+                black_box(100.0),
+                black_box(0.001),
+                black_box(0.05),
+                black_box(1000),
+            )
+        });
+    });
+}
+
+fn bench_ki_crack_at_hole(c: &mut Criterion) {
+    c.bench_function("fracture/ki_crack_at_hole", |b| {
+        b.iter(|| {
+            dravya::fracture::ki_crack_at_hole(black_box(100e6), black_box(0.005), black_box(0.01))
+        });
+    });
+}
+
+fn bench_rainflow_periodic(c: &mut Criterion) {
+    let peaks: Vec<f64> = (0..100).map(|i| 100.0 * (i as f64 * 0.7).sin()).collect();
+    let peaks = dravya::fatigue::extract_turning_points(&peaks);
+    c.bench_function("fatigue/rainflow_periodic_100", |b| {
+        b.iter(|| dravya::fatigue::rainflow_count_periodic(black_box(&peaks)));
+    });
+}
+
+fn bench_extract_turning_points(c: &mut Criterion) {
+    let signal: Vec<f64> = (0..1000)
+        .map(|i| 100.0 * (i as f64 * 0.05).sin() + 10.0 * (i as f64 * 0.9).sin())
+        .collect();
+    c.bench_function("fatigue/extract_turning_points_1000", |b| {
+        b.iter(|| dravya::fatigue::extract_turning_points(black_box(&signal)));
+    });
+}
+
+fn bench_hashin(c: &mut Criterion) {
+    let l = dravya::Lamina::carbon_epoxy();
+    let s = dravya::PlyStress {
+        sigma1: 500e6,
+        sigma2: 10e6,
+        tau12: 30e6,
+    };
+    c.bench_function("composite/hashin", |b| {
+        b.iter(|| dravya::hashin_failure(black_box(&s), black_box(&l)));
+    });
+}
+
+fn bench_progressive_failure(c: &mut Criterion) {
+    let l = dravya::Lamina::carbon_epoxy();
+    let ply = |angle: f64| dravya::Ply {
+        lamina: l.clone(),
+        angle,
+        thickness: 0.000125,
+    };
+    let plies = vec![
+        ply(0.0),
+        ply(std::f64::consts::FRAC_PI_4),
+        ply(-std::f64::consts::FRAC_PI_4),
+        ply(std::f64::consts::FRAC_PI_2),
+    ];
+    let deg = dravya::DegradationFactors::default();
+    c.bench_function("composite/progressive_failure_4ply", |b| {
+        b.iter(|| {
+            dravya::progressive_failure(black_box(&plies), black_box([2e5, 5e4, 0.0]), &deg, 20)
+        });
+    });
+}
+
+fn bench_kin_hardening_cycle(c: &mut Criterion) {
+    let path = [0.003, 0.005, 0.0, -0.005, 0.0, 0.005];
+    c.bench_function("constitutive/kin_hardening_cycle", |b| {
+        b.iter(|| {
+            let mut state = dravya::KinematicHardening::new(250e6, 10e9);
+            let mut last = 0.0;
+            for &eps in &path {
+                let (s, next) = state.apply_uniaxial(black_box(200e9), black_box(eps));
+                state = next;
+                last = s;
+            }
+            last
+        });
+    });
+}
+
+fn bench_ramberg_osgood_stress_large_n(c: &mut Criterion) {
+    c.bench_function("constitutive/ramberg_osgood_stress_n20", |b| {
+        b.iter(|| {
+            dravya::constitutive::ramberg_osgood_stress(
+                black_box(200e9),
+                black_box(1000e6),
+                black_box(20.0),
+                black_box(0.2),
                 1e-6,
                 50,
             )

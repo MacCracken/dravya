@@ -1,11 +1,10 @@
 [package]
 name = "dravya"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
-rust-version = "1.89"
-license = "GPL-3.0"
+rust-version = "1.100"
+license = "GPL-3.0-only"
 description = "Dravya — material science engine for stress, strain, elasticity, fatigue, fracture, composites, and constitutive models"
-homepage = "https://github.com/MacCracken/dravya"
 repository = "https://github.com/MacCracken/dravya"
 readme = "README.md"
 documentation = "https://docs.rs/dravya"
@@ -20,16 +19,16 @@ soorat-compat = []
 thermal = ["dep:ushma"]
 
 [dependencies]
-hisab = "1"
-serde = { version = "1", features = ["derive"] }
-thiserror = "2"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"], optional = true }
-ushma = { version = "1", optional = true }
+hisab = { version = "1.4.0", default-features = false, features = ["num"] }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"], optional = true }
+ushma = { version = "1.4.0", optional = true, default-features = false, features = ["material", "numerical"] }
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
-serde_json = "1"
+criterion = { version = "0.8.2", features = ["html_reports"] }
+serde_json = "1.0.157"
 
 [[bench]]
 name = "benchmarks"

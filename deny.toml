@@ -1,7 +1,14 @@
+[graph]
+all-features = true
+
 [advisories]
+version = 2
 ignore = []
 
 [licenses]
+version = 2
+# The allow-list is policy for future dependencies, not an inventory.
+unused-allowed-license = "allow"
 allow = [
     "GPL-3.0",
     "GPL-3.0-only",
@@ -17,8 +24,10 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
+wildcards = "deny"
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

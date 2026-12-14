@@ -17,6 +17,9 @@ use crate::stress::StressTensor;
 /// Note: shear strain components must be **engineering** shear strain
 /// (γ = 2ε_ij), which matches [`StrainTensor`]'s convention.
 ///
+/// Returns an all-zero matrix (with a `tracing` warning) when ν is outside
+/// the admissible range (−1, 0.5).
+///
 /// ```text
 /// C = | λ+2μ   λ     λ    0   0   0  |
 ///     |  λ    λ+2μ    λ    0   0   0  |
@@ -26,11 +29,23 @@ use crate::stress::StressTensor;
 ///     |  0      0     0    0   0   μ  |
 /// ```
 #[must_use]
+#[inline]
 pub fn stiffness_matrix(youngs_modulus: f64, poisson_ratio: f64) -> [[f64; 6]; 6] {
     let e = youngs_modulus;
     let v = poisson_ratio;
+    // Positive-definite only for -1 < v < 0.5; outside that range the matrix is
+    // indefinite (or singular at v = 0.5) and is not a valid elastic stiffness.
+    if !(v > -1.0 && v < 0.5) {
+        crate::warn_fallback(
+            "stiffness_matrix",
+            "inadmissible v, need -1 < v < 0.5; zeros",
+            v,
+        );
+        return [[0.0; 6]; 6];
+    }
     let denom = (1.0 + v) * (1.0 - 2.0 * v);
     if denom.abs() < hisab::EPSILON_F64 {
+        crate::warn_fallback("stiffness_matrix", "degenerate v; zeros", v);
         return [[0.0; 6]; 6];
     }
     let factor = e / denom;
@@ -67,6 +82,7 @@ pub fn stiffness_matrix(youngs_modulus: f64, poisson_ratio: f64) -> [[f64; 6]; 6
 ///     |  0      0     0     0     0    1/G   |
 /// ```
 #[must_use]
+#[inline]
 pub fn compliance_matrix(youngs_modulus: f64, poisson_ratio: f64) -> [[f64; 6]; 6] {
     if youngs_modulus.abs() < hisab::EPSILON_F64 {
         return [[0.0; 6]; 6];
@@ -102,6 +118,7 @@ pub fn compliance_matrix(youngs_modulus: f64, poisson_ratio: f64) -> [[f64; 6]; 
 ///
 /// σ = C ε (generalized 3D Hooke's law).
 #[must_use]
+#[inline]
 pub fn stress_from_strain_3d(material: &Material, strain: &StrainTensor) -> StressTensor {
     let c = stiffness_matrix(material.youngs_modulus, material.poisson_ratio);
     let e = &strain.components;
@@ -118,6 +135,7 @@ pub fn stress_from_strain_3d(material: &Material, strain: &StrainTensor) -> Stre
 ///
 /// ε = S σ (inverse generalized Hooke's law).
 #[must_use]
+#[inline]
 pub fn strain_from_stress_3d(material: &Material, stress: &StressTensor) -> StrainTensor {
     let s_mat = compliance_matrix(material.youngs_modulus, material.poisson_ratio);
     let sig = &stress.components;
@@ -145,10 +163,11 @@ pub fn elastic_perfectly_plastic(
     strain: f64,
 ) -> (f64, bool) {
     let stress = youngs_modulus * strain;
-    if stress.abs() <= yield_strength {
-        (stress, false)
-    } else {
+    // NaN in either input compares false here, so it is never reported as yielded.
+    if stress.abs() > yield_strength {
         (stress.signum() * yield_strength, true)
+    } else {
+        (stress, false)
     }
 }
 
@@ -204,6 +223,15 @@ pub fn bilinear_hardening(
 /// K = strength coefficient (Pa), n = hardening exponent (typically 5-50
 /// for metals; higher n = more abrupt yield).
 ///
+/// `hardening_exp` is the exponent applied to σ/K, i.e. **1/n′** in the
+/// handbook cyclic form ε = σ/E + (σ/K′)^(1/n′). Pass `1.0 / n_prime`, not
+/// n′ itself (n′ ≈ 0.1–0.2 for metals).
+///
+/// Compression is antisymmetric: ε(−σ) = −ε(σ).
+///
+/// Degenerate inputs: E ≤ 0 returns 0.0; K ≤ 0 returns only the elastic part
+/// σ/E. Both emit a `tracing` warning.
+///
 /// This is the forward direction (stress -> strain). For the inverse
 /// (strain -> stress), use [`ramberg_osgood_stress`] which uses
 /// Newton-Raphson iteration.
@@ -215,10 +243,23 @@ pub fn ramberg_osgood_strain(
     hardening_exp: f64,
     stress: f64,
 ) -> f64 {
-    if youngs_modulus.abs() < hisab::EPSILON_F64 || strength_coeff.abs() < hisab::EPSILON_F64 {
+    if youngs_modulus.is_nan() || youngs_modulus <= hisab::EPSILON_F64 {
+        crate::warn_fallback(
+            "ramberg_osgood_strain",
+            "non-positive E; 0.0",
+            youngs_modulus,
+        );
         return 0.0;
     }
     let elastic = stress / youngs_modulus;
+    if strength_coeff.is_nan() || strength_coeff <= hisab::EPSILON_F64 {
+        crate::warn_fallback(
+            "ramberg_osgood_strain",
+            "non-positive K; elastic strain only",
+            strength_coeff,
+        );
+        return elastic;
+    }
     let plastic = (stress.abs() / strength_coeff).powf(hardening_exp) * stress.signum();
     elastic + plastic
 }
@@ -226,8 +267,19 @@ pub fn ramberg_osgood_strain(
 /// Inverse Ramberg-Osgood: find stress from total strain.
 ///
 /// Uses [`hisab::num::newton_raphson`] to solve ε = σ/E + (σ/K)^n for σ.
+/// `tol` is the convergence tolerance passed to the solver (typically 1e-6
+/// or tighter); `hardening_exp` has the same meaning as in
+/// [`ramberg_osgood_strain`].
 ///
-/// Returns the converged stress, or `Err` if the solver fails.
+/// The iteration starts from min(E|ε|, K|ε|^(1/n)), which bounds the root from
+/// above; the residual is convex for n ≥ 1, so Newton converges monotonically
+/// in a few steps even for large n and large plastic strain.
+///
+/// # Errors
+///
+/// - [`crate::DravyaError::InvalidParameter`] if E ≤ 0, K ≤ 0 or n < 1 (or any
+///   of them is NaN).
+/// - [`crate::DravyaError::SolverNoConvergence`] if Newton-Raphson fails.
 pub fn ramberg_osgood_stress(
     youngs_modulus: f64,
     strength_coeff: f64,
@@ -236,7 +288,28 @@ pub fn ramberg_osgood_stress(
     tol: f64,
     max_iter: usize,
 ) -> crate::Result<f64> {
-    if youngs_modulus.abs() < hisab::EPSILON_F64 {
+    if youngs_modulus.is_nan() || youngs_modulus <= 0.0 {
+        return Err(crate::DravyaError::InvalidParameter {
+            name: "youngs_modulus",
+            value: youngs_modulus,
+            reason: "must be positive",
+        });
+    }
+    if strength_coeff.is_nan() || strength_coeff <= 0.0 {
+        return Err(crate::DravyaError::InvalidParameter {
+            name: "strength_coeff",
+            value: strength_coeff,
+            reason: "must be positive",
+        });
+    }
+    if hardening_exp.is_nan() || hardening_exp < 1.0 {
+        return Err(crate::DravyaError::InvalidParameter {
+            name: "hardening_exp",
+            value: hardening_exp,
+            reason: "must be >= 1",
+        });
+    }
+    if strain == 0.0 {
         return Ok(0.0);
     }
 
@@ -254,7 +327,11 @@ pub fn ramberg_osgood_stress(
         d_elastic + d_plastic
     };
 
-    let x0 = youngs_modulus * strain;
+    // Both terms are upper bounds of |σ|: the elastic one ignores plastic strain,
+    // the plastic one ignores elastic strain.
+    let abs_strain = strain.abs();
+    let x0 = strain.signum()
+        * (youngs_modulus * abs_strain).min(strength_coeff * abs_strain.powf(1.0 / hardening_exp));
     hisab::num::newton_raphson(f, df, x0, tol, max_iter).map_err(|_| {
         crate::DravyaError::SolverNoConvergence {
             method: "ramberg_osgood_stress",
@@ -272,7 +349,9 @@ pub fn ramberg_osgood_stress(
 /// The yield surface expands uniformly as plastic strain accumulates.
 /// Current yield stress: σ_y(ε_p) = σ_y0 + H * ε_p_accumulated
 ///
-/// H = isotropic hardening modulus (Pa).
+/// H = isotropic **plastic** modulus (Pa): the slope of stress vs plastic
+/// strain. It is not the tangent modulus E_t of [`bilinear_hardening`]; the two
+/// are related by H = E·E_t / (E − E_t).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct IsotropicHardening {
     /// Initial yield strength (Pa).
@@ -281,6 +360,9 @@ pub struct IsotropicHardening {
     pub hardening_modulus: f64,
     /// Accumulated equivalent plastic strain (scalar, always >= 0).
     pub accumulated_plastic_strain: f64,
+    /// Signed uniaxial plastic strain ε_p (needed for unloading / reloading).
+    #[serde(default)]
+    pub plastic_strain: f64,
 }
 
 impl IsotropicHardening {
@@ -291,6 +373,7 @@ impl IsotropicHardening {
             initial_yield,
             hardening_modulus,
             accumulated_plastic_strain: 0.0,
+            plastic_strain: 0.0,
         }
     }
 
@@ -301,38 +384,43 @@ impl IsotropicHardening {
         self.initial_yield + self.hardening_modulus * self.accumulated_plastic_strain
     }
 
-    /// Apply a uniaxial strain increment. Returns (stress, updated state).
+    /// Advance the state to a new **total** uniaxial strain. Returns
+    /// (stress, updated state).
     ///
-    /// Uses a radial-return-like 1D algorithm:
-    /// 1. Trial stress = E * (total strain)
-    /// 2. If |trial| <= current yield: elastic
-    /// 3. Else: plastic correction
+    /// 1D radial return:
+    /// 1. Trial stress σ_tr = E (ε − ε_p)
+    /// 2. If |σ_tr| <= σ_y(ε̄_p): elastic
+    /// 3. Else: Δγ = (|σ_tr| − σ_y) / (E + H), ε_p += sign·Δγ, ε̄_p += Δγ
+    ///
+    /// Call it repeatedly along a strain path, feeding back the returned state;
+    /// unloading is elastic from the current plastic strain.
     #[must_use]
+    #[inline]
     pub fn apply_uniaxial(&self, youngs_modulus: f64, total_strain: f64) -> (f64, Self) {
-        let trial = youngs_modulus * total_strain;
+        let trial = youngs_modulus * (total_strain - self.plastic_strain);
         let current_y = self.current_yield();
 
         if trial.abs() <= current_y {
-            (trial, *self)
-        } else {
-            // Plastic: solve for stress and plastic strain increment
-            // σ = sign(trial) * (σ_y0 + H * (ε_p_old + Δε_p))
-            // σ = sign(trial) * σ_y0 + E * (ε - ε_p_old - Δε_p)  ... from elastic strain
-            // Combining: Δε_p = (|trial| - current_y) / (E + H)
-            let denom = youngs_modulus + self.hardening_modulus;
-            let d_ep = if denom.abs() < hisab::EPSILON_F64 {
-                0.0
-            } else {
-                (trial.abs() - current_y) / denom
-            };
-            let new_ep = self.accumulated_plastic_strain + d_ep;
-            let stress = trial.signum() * (self.initial_yield + self.hardening_modulus * new_ep);
-            let new_state = Self {
-                accumulated_plastic_strain: new_ep,
-                ..*self
-            };
-            (stress, new_state)
+            return (trial, *self);
         }
+        let denom = youngs_modulus + self.hardening_modulus;
+        if denom.abs() < hisab::EPSILON_F64 {
+            crate::warn_fallback(
+                "IsotropicHardening::apply_uniaxial",
+                "E + H = 0; trial stress",
+                denom,
+            );
+            return (trial, *self);
+        }
+        let sign = trial.signum();
+        let d_gamma = (trial.abs() - current_y) / denom;
+        let new_state = Self {
+            accumulated_plastic_strain: self.accumulated_plastic_strain + d_gamma,
+            plastic_strain: self.plastic_strain + sign * d_gamma,
+            ..*self
+        };
+        let stress = trial - sign * youngs_modulus * d_gamma;
+        (stress, new_state)
     }
 }
 
@@ -350,6 +438,9 @@ pub struct KinematicHardening {
     pub hardening_modulus: f64,
     /// Current back-stress (Pa).
     pub back_stress: f64,
+    /// Signed uniaxial plastic strain ε_p (needed for unloading / reloading).
+    #[serde(default)]
+    pub plastic_strain: f64,
 }
 
 impl KinematicHardening {
@@ -360,33 +451,43 @@ impl KinematicHardening {
             yield_strength,
             hardening_modulus,
             back_stress: 0.0,
+            plastic_strain: 0.0,
         }
     }
 
-    /// Apply a uniaxial strain increment. Returns (stress, updated state).
+    /// Advance the state to a new **total** uniaxial strain. Returns
+    /// (stress, updated state).
+    ///
+    /// Trial stress σ_tr = E (ε − ε_p); yields when |σ_tr − α| > σ_y0, with
+    /// Δγ = (|σ_tr − α| − σ_y0) / (E + C). Reversed loading yields early
+    /// (Bauschinger effect).
     #[must_use]
+    #[inline]
     pub fn apply_uniaxial(&self, youngs_modulus: f64, total_strain: f64) -> (f64, Self) {
-        let trial = youngs_modulus * total_strain;
+        let trial = youngs_modulus * (total_strain - self.plastic_strain);
         let shifted = trial - self.back_stress;
 
         if shifted.abs() <= self.yield_strength {
-            (trial, *self)
-        } else {
-            let denom = youngs_modulus + self.hardening_modulus;
-            let d_ep = if denom.abs() < hisab::EPSILON_F64 {
-                0.0
-            } else {
-                (shifted.abs() - self.yield_strength) / denom
-            };
-            let sign = shifted.signum();
-            let new_back = self.back_stress + sign * self.hardening_modulus * d_ep;
-            let stress = new_back + sign * self.yield_strength;
-            let new_state = Self {
-                back_stress: new_back,
-                ..*self
-            };
-            (stress, new_state)
+            return (trial, *self);
         }
+        let denom = youngs_modulus + self.hardening_modulus;
+        if denom.abs() < hisab::EPSILON_F64 {
+            crate::warn_fallback(
+                "KinematicHardening::apply_uniaxial",
+                "E + C = 0; trial stress",
+                denom,
+            );
+            return (trial, *self);
+        }
+        let sign = shifted.signum();
+        let d_gamma = (shifted.abs() - self.yield_strength) / denom;
+        let new_state = Self {
+            back_stress: self.back_stress + sign * self.hardening_modulus * d_gamma,
+            plastic_strain: self.plastic_strain + sign * d_gamma,
+            ..*self
+        };
+        let stress = trial - sign * youngs_modulus * d_gamma;
+        (stress, new_state)
     }
 }
 
@@ -408,6 +509,9 @@ pub struct CombinedHardening {
     pub accumulated_plastic_strain: f64,
     /// Current back-stress.
     pub back_stress: f64,
+    /// Signed uniaxial plastic strain ε_p (needed for unloading / reloading).
+    #[serde(default)]
+    pub plastic_strain: f64,
 }
 
 impl CombinedHardening {
@@ -420,6 +524,7 @@ impl CombinedHardening {
             kin_modulus,
             accumulated_plastic_strain: 0.0,
             back_stress: 0.0,
+            plastic_strain: 0.0,
         }
     }
 
@@ -430,35 +535,40 @@ impl CombinedHardening {
         self.initial_yield + self.iso_modulus * self.accumulated_plastic_strain
     }
 
-    /// Apply a uniaxial strain increment. Returns (stress, updated state).
+    /// Advance the state to a new **total** uniaxial strain. Returns
+    /// (stress, updated state).
+    ///
+    /// Trial stress σ_tr = E (ε − ε_p); yields when |σ_tr − α| > σ_y(ε̄_p), with
+    /// Δγ = (|σ_tr − α| − σ_y) / (E + H_iso + H_kin).
     #[must_use]
+    #[inline]
     pub fn apply_uniaxial(&self, youngs_modulus: f64, total_strain: f64) -> (f64, Self) {
-        let trial = youngs_modulus * total_strain;
+        let trial = youngs_modulus * (total_strain - self.plastic_strain);
         let shifted = trial - self.back_stress;
         let current_y = self.current_yield();
 
         if shifted.abs() <= current_y {
-            (trial, *self)
-        } else {
-            let h_total = self.iso_modulus + self.kin_modulus;
-            let denom = youngs_modulus + h_total;
-            let d_ep = if denom.abs() < hisab::EPSILON_F64 {
-                0.0
-            } else {
-                (shifted.abs() - current_y) / denom
-            };
-            let sign = shifted.signum();
-            let new_ep = self.accumulated_plastic_strain + d_ep;
-            let new_back = self.back_stress + sign * self.kin_modulus * d_ep;
-            let new_yield = self.initial_yield + self.iso_modulus * new_ep;
-            let stress = new_back + sign * new_yield;
-            let new_state = Self {
-                accumulated_plastic_strain: new_ep,
-                back_stress: new_back,
-                ..*self
-            };
-            (stress, new_state)
+            return (trial, *self);
         }
+        let denom = youngs_modulus + self.iso_modulus + self.kin_modulus;
+        if denom.abs() < hisab::EPSILON_F64 {
+            crate::warn_fallback(
+                "CombinedHardening::apply_uniaxial",
+                "E + H = 0; trial stress",
+                denom,
+            );
+            return (trial, *self);
+        }
+        let sign = shifted.signum();
+        let d_gamma = (shifted.abs() - current_y) / denom;
+        let new_state = Self {
+            accumulated_plastic_strain: self.accumulated_plastic_strain + d_gamma,
+            back_stress: self.back_stress + sign * self.kin_modulus * d_gamma,
+            plastic_strain: self.plastic_strain + sign * d_gamma,
+            ..*self
+        };
+        let stress = trial - sign * youngs_modulus * d_gamma;
+        (stress, new_state)
     }
 }
 
@@ -472,6 +582,10 @@ impl CombinedHardening {
 ///
 /// where ε̇* = ε̇ / ε̇_0 (normalized strain rate),
 /// T* = (T - T_room) / (T_melt - T_room) (homologous temperature).
+///
+/// As is standard for J-C, [`JohnsonCook::flow_stress`] clamps ε̇* ≥ 1 (no rate
+/// softening below the reference rate), T* to \[0, 1\] (no hardening below
+/// room temperature; zero strength at melt) and ε_p ≥ 0.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct JohnsonCook {
     /// Initial yield stress A (Pa).
@@ -585,22 +699,38 @@ pub struct NeoHookean {
 
 impl NeoHookean {
     /// Create from shear modulus and bulk modulus.
+    ///
+    /// `bulk_modulus = f64::INFINITY` gives the incompressible model (D1 = 0).
+    /// A non-positive or NaN bulk modulus is invalid; it is also mapped to
+    /// D1 = 0 (incompressible), with a `tracing` warning.
     #[must_use]
     pub fn from_moduli(shear_modulus: f64, bulk_modulus: f64) -> Self {
+        let d1 = if bulk_modulus > 0.0 {
+            2.0 / bulk_modulus
+        } else {
+            tracing::warn!(
+                "NeoHookean::from_moduli: invalid bulk modulus {bulk_modulus}, treating as incompressible"
+            );
+            0.0
+        };
         Self {
             c1: shear_modulus / 2.0,
-            d1: if bulk_modulus.abs() < hisab::EPSILON_F64 {
-                0.0
-            } else {
-                2.0 / bulk_modulus
-            },
+            d1,
         }
     }
 
     /// Create from Young's modulus and Poisson's ratio.
+    ///
+    /// v = 0.5 gives the incompressible model (D1 = 0).
     #[must_use]
     pub fn from_elastic(youngs_modulus: f64, poisson_ratio: f64) -> Self {
         let g = crate::elastic::shear_modulus(youngs_modulus, poisson_ratio);
+        if (1.0 - 2.0 * poisson_ratio).abs() < hisab::EPSILON_F64 {
+            return Self {
+                c1: g / 2.0,
+                d1: 0.0,
+            };
+        }
         let k = crate::elastic::bulk_modulus(youngs_modulus, poisson_ratio);
         Self::from_moduli(g, k)
     }
@@ -609,11 +739,15 @@ impl NeoHookean {
     ///
     /// `i1` = first invariant of left Cauchy-Green tensor (tr(B)),
     /// `j` = determinant of deformation gradient (volume ratio).
+    ///
+    /// J ≤ 0 is not a physical deformation (zero or inverted volume); the
+    /// energy barrier there is infinite, so `f64::INFINITY` is returned.
     #[must_use]
     #[inline]
     pub fn strain_energy(&self, i1: f64, j: f64) -> f64 {
-        if j <= hisab::EPSILON_F64 {
-            return 0.0;
+        if j.is_nan() || j <= hisab::EPSILON_F64 {
+            tracing::warn!("NeoHookean::strain_energy: non-physical J={j}, returning infinity");
+            return f64::INFINITY;
         }
         let i1_bar = j.powf(-2.0 / 3.0) * i1;
         let volumetric = if self.d1.abs() < hisab::EPSILON_F64 {
@@ -627,10 +761,15 @@ impl NeoHookean {
     /// Cauchy stress for uniaxial stretch ratio λ (incompressible).
     ///
     /// σ = 2 * C1 * (λ^2 - 1/λ)
+    ///
+    /// λ must be positive; λ ≤ 0 is non-physical and returns 0.0 with a warning.
     #[must_use]
     #[inline]
     pub fn uniaxial_stress(&self, stretch: f64) -> f64 {
-        if stretch.abs() < hisab::EPSILON_F64 {
+        if stretch.is_nan() || stretch <= hisab::EPSILON_F64 {
+            tracing::warn!(
+                "NeoHookean::uniaxial_stress: non-positive stretch {stretch}, returning 0.0"
+            );
             return 0.0;
         }
         2.0 * self.c1 * (stretch * stretch - 1.0 / stretch)
@@ -639,10 +778,15 @@ impl NeoHookean {
     /// Tangent modulus for uniaxial stretch (incompressible).
     ///
     /// dσ/dλ = 2 * C1 * (2λ + 1/λ^2)
+    ///
+    /// λ ≤ 0 is non-physical and returns 0.0 with a warning.
     #[must_use]
     #[inline]
     pub fn uniaxial_tangent(&self, stretch: f64) -> f64 {
-        if stretch.abs() < hisab::EPSILON_F64 {
+        if stretch.is_nan() || stretch <= hisab::EPSILON_F64 {
+            tracing::warn!(
+                "NeoHookean::uniaxial_tangent: non-positive stretch {stretch}, returning 0.0"
+            );
             return 0.0;
         }
         2.0 * self.c1 * (2.0 * stretch + 1.0 / (stretch * stretch))
@@ -682,8 +826,18 @@ impl Orthotropic3D {
     /// Compute the 6x6 stiffness matrix in Voigt notation.
     ///
     /// Uses reciprocity: v_ij / E_i = v_ji / E_j.
+    ///
+    /// Returns an all-zero matrix (with a `tracing` warning) when the constants
+    /// are not thermodynamically admissible: any E_i ≤ 0, or
+    /// Δ = 1 − ν12ν21 − ν23ν32 − ν13ν31 − 2ν21ν32ν13 ≤ 0.
     #[must_use]
     pub fn stiffness_matrix(&self) -> [[f64; 6]; 6] {
+        if !(self.e1 > 0.0 && self.e2 > 0.0 && self.e3 > 0.0) {
+            tracing::warn!(
+                "Orthotropic3D::stiffness_matrix: non-positive modulus, returning zeros"
+            );
+            return [[0.0; 6]; 6];
+        }
         let nu21 = self.nu12 * self.e2 / self.e1;
         let nu31 = self.nu13 * self.e3 / self.e1;
         let nu32 = self.nu23 * self.e3 / self.e2;
@@ -694,7 +848,10 @@ impl Orthotropic3D {
             - self.nu13 * nu31
             - 2.0 * nu21 * nu32 * self.nu13;
 
-        if delta.abs() < hisab::EPSILON_F64 {
+        if delta.is_nan() || delta <= hisab::EPSILON_F64 {
+            tracing::warn!(
+                "Orthotropic3D::stiffness_matrix: inadmissible Poisson ratios (delta={delta}), returning zeros"
+            );
             return [[0.0; 6]; 6];
         }
 
@@ -1074,7 +1231,10 @@ mod tests {
 
     #[test]
     fn ramberg_osgood_guard_zero_coeff() {
-        assert_eq!(ramberg_osgood_strain(200e9, 0.0, 10.0, 100e6), 0.0);
+        // K = 0 is invalid: only the elastic part is returned (was 0.0 before 1.2.1).
+        let eps = ramberg_osgood_strain(200e9, 0.0, 10.0, 100e6);
+        assert!((eps - 100e6 / 200e9).abs() < 1e-18, "got {eps}");
+        assert_eq!(ramberg_osgood_strain(0.0, 1000e6, 10.0, 100e6), 0.0);
     }
 
     // --- Isotropic hardening tests ---
@@ -1369,5 +1529,187 @@ mod tests {
             "C11 should be close to E1, got {}",
             c[0][0] / 1e9
         );
+    }
+
+    // --- 1.2.1 audit regressions ---
+
+    #[test]
+    fn iso_hardening_repeat_same_strain_is_elastic() {
+        let state = IsotropicHardening::new(250e6, 10e9);
+        let (s1, st1) = state.apply_uniaxial(200e9, 0.005);
+        assert!((s1 - 285.714_285_7e6).abs() < 1e2, "got {s1}");
+        let (s2, st2) = st1.apply_uniaxial(200e9, 0.005);
+        assert!(
+            (s2 - s1).abs() < 1e-3,
+            "re-applying the same strain must not harden: {s2}"
+        );
+        assert!((st2.accumulated_plastic_strain - st1.accumulated_plastic_strain).abs() < 1e-15);
+    }
+
+    #[test]
+    fn iso_hardening_unload_is_elastic() {
+        let state = IsotropicHardening::new(250e6, 10e9);
+        let (_, st1) = state.apply_uniaxial(200e9, 0.005);
+        let (s_unload, st2) = st1.apply_uniaxial(200e9, 0.004);
+        // σ = E (ε - ε_p) = 200e9 * (0.004 - 0.75/210) = 85.714 MPa
+        assert!((s_unload - 85.714_285_7e6).abs() < 1e2, "got {s_unload}");
+        assert_eq!(st2, st1, "unloading must not change the state");
+    }
+
+    #[test]
+    fn iso_hardening_reverse_yield() {
+        let state = IsotropicHardening::new(250e6, 10e9);
+        let (_, st1) = state.apply_uniaxial(200e9, 0.005);
+        let (s_rev, st2) = st1.apply_uniaxial(200e9, -0.005);
+        // Compressive yield at the expanded surface: -(250 + H * ε̄_p) MPa
+        assert!((s_rev + st2.current_yield()).abs() < 1e-3, "got {s_rev}");
+        assert!((s_rev + 353.741_496_6e6).abs() < 1e2, "got {s_rev}");
+        assert!(st2.plastic_strain < st1.plastic_strain);
+    }
+
+    #[test]
+    fn kin_hardening_reverse_yield_bauschinger() {
+        let state = KinematicHardening::new(250e6, 10e9);
+        let (_, st1) = state.apply_uniaxial(200e9, 0.005);
+        assert!((st1.back_stress - 35.714_285_7e6).abs() < 1e2);
+        // Return to zero strain: reverse plastic flow (Bauschinger).
+        let (s0, st2) = st1.apply_uniaxial(200e9, 0.0);
+        assert!((s0 + 238.095_238_1e6).abs() < 1e2, "got {s0}");
+        assert!(
+            (st2.back_stress - 11.904_761_9e6).abs() < 1e2,
+            "got {}",
+            st2.back_stress
+        );
+        // Reverse yield started at α - σ_y = -214.3 MPa, well before -250 MPa.
+        assert!((s0 - st2.back_stress + st2.yield_strength).abs() < 1e-3);
+    }
+
+    #[test]
+    fn kin_hardening_unload_elastic_within_surface() {
+        let state = KinematicHardening::new(250e6, 10e9);
+        let (_, st1) = state.apply_uniaxial(200e9, 0.005);
+        let (s, st2) = st1.apply_uniaxial(200e9, 0.004);
+        assert!((s - 85.714_285_7e6).abs() < 1e2, "got {s}");
+        assert_eq!(st2, st1);
+    }
+
+    #[test]
+    fn combined_hardening_cycle_consistent() {
+        let state = CombinedHardening::new(250e6, 5e9, 5e9);
+        let (s1, st1) = state.apply_uniaxial(200e9, 0.005);
+        let (s1b, st1b) = st1.apply_uniaxial(200e9, 0.005);
+        assert!((s1 - s1b).abs() < 1e-3);
+        assert!((st1b.accumulated_plastic_strain - st1.accumulated_plastic_strain).abs() < 1e-15);
+        // Full reversal: stress magnitude at -0.005 sits on the expanded, shifted surface.
+        let (s2, st2) = st1.apply_uniaxial(200e9, -0.005);
+        assert!((s2 - (st2.back_stress - st2.current_yield())).abs() < 1e-3);
+    }
+
+    #[test]
+    fn combined_matches_iso_and_kin_on_reversal() {
+        let iso = IsotropicHardening::new(250e6, 10e9);
+        let comb_iso = CombinedHardening::new(250e6, 10e9, 0.0);
+        let kin = KinematicHardening::new(250e6, 10e9);
+        let comb_kin = CombinedHardening::new(250e6, 0.0, 10e9);
+        let (_, a) = iso.apply_uniaxial(200e9, 0.005);
+        let (_, b) = comb_iso.apply_uniaxial(200e9, 0.005);
+        let (_, c) = kin.apply_uniaxial(200e9, 0.005);
+        let (_, d) = comb_kin.apply_uniaxial(200e9, 0.005);
+        let (sa, _) = a.apply_uniaxial(200e9, -0.003);
+        let (sb, _) = b.apply_uniaxial(200e9, -0.003);
+        let (sc, _) = c.apply_uniaxial(200e9, -0.003);
+        let (sd, _) = d.apply_uniaxial(200e9, -0.003);
+        assert!((sa - sb).abs() < 1e-3);
+        assert!((sc - sd).abs() < 1e-3);
+    }
+
+    #[test]
+    fn hardening_deserializes_without_plastic_strain_field() {
+        // JSON written by 1.2.0 (no `plastic_strain`) must still load.
+        let iso: IsotropicHardening = serde_json::from_str(
+            r#"{"initial_yield":250e6,"hardening_modulus":10e9,"accumulated_plastic_strain":0.0}"#,
+        )
+        .unwrap();
+        assert_eq!(iso.plastic_strain, 0.0);
+        let kin: KinematicHardening = serde_json::from_str(
+            r#"{"yield_strength":250e6,"hardening_modulus":10e9,"back_stress":0.0}"#,
+        )
+        .unwrap();
+        assert_eq!(kin.plastic_strain, 0.0);
+        let comb: CombinedHardening = serde_json::from_str(
+            r#"{"initial_yield":250e6,"iso_modulus":5e9,"kin_modulus":5e9,"accumulated_plastic_strain":0.0,"back_stress":0.0}"#,
+        )
+        .unwrap();
+        assert_eq!(comb.plastic_strain, 0.0);
+    }
+
+    #[test]
+    fn ramberg_osgood_stress_large_n_converges() {
+        // Previously failed to converge within 50 iterations (x0 = E*eps far above root).
+        for (n, eps) in [(20.0, 0.2), (50.0, 0.1), (15.0, 0.3), (10.0, -0.05)] {
+            let sigma = ramberg_osgood_stress(200e9, 1000e6, n, eps, 1e-12, 50)
+                .unwrap_or_else(|e| panic!("n={n}, eps={eps}: {e}"));
+            let back = ramberg_osgood_strain(200e9, 1000e6, n, sigma);
+            assert!(
+                (back - eps).abs() < 1e-9,
+                "n={n}: roundtrip {back} vs {eps}"
+            );
+        }
+    }
+
+    #[test]
+    fn ramberg_osgood_stress_rejects_invalid_params() {
+        assert!(ramberg_osgood_stress(0.0, 1000e6, 10.0, 0.01, 1e-9, 50).is_err());
+        assert!(ramberg_osgood_stress(200e9, 0.0, 10.0, 0.01, 1e-9, 50).is_err());
+        assert!(ramberg_osgood_stress(200e9, 1000e6, 0.5, 0.01, 1e-9, 50).is_err());
+        assert!(ramberg_osgood_stress(200e9, f64::NAN, 10.0, 0.01, 1e-9, 50).is_err());
+        assert_eq!(
+            ramberg_osgood_stress(200e9, 1000e6, 10.0, 0.0, 1e-9, 50).unwrap(),
+            0.0
+        );
+    }
+
+    #[test]
+    fn stiffness_matrix_inadmissible_poisson_is_zero() {
+        let c = stiffness_matrix(200e9, 0.6);
+        assert!(c.iter().flatten().all(|&x| x == 0.0));
+        let c = stiffness_matrix(200e9, -1.2);
+        assert!(c.iter().flatten().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn orthotropic_inadmissible_is_zero() {
+        let mut o = Orthotropic3D::from_isotropic(1e9, 0.3);
+        o.nu12 = 0.6;
+        o.nu13 = 0.6;
+        o.nu23 = 0.99;
+        assert!(o.stiffness_matrix().iter().flatten().all(|&x| x == 0.0));
+        let mut o = Orthotropic3D::from_isotropic(1e9, 0.3);
+        o.e1 = 0.0;
+        assert!(o.stiffness_matrix().iter().flatten().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn neo_hookean_negative_stretch_and_volume() {
+        let nh = NeoHookean::from_elastic(1e6, 0.45);
+        assert_eq!(nh.uniaxial_stress(-2.0), 0.0);
+        assert_eq!(nh.uniaxial_tangent(-2.0), 0.0);
+        assert_eq!(nh.strain_energy(3.0, 0.0), f64::INFINITY);
+        assert_eq!(nh.strain_energy(3.0, -0.5), f64::INFINITY);
+    }
+
+    #[test]
+    fn neo_hookean_incompressible_from_elastic() {
+        let nh = NeoHookean::from_elastic(3e6, 0.5);
+        assert_eq!(nh.d1, 0.0);
+        assert!((nh.c1 - 0.5e6).abs() < 1.0);
+        assert_eq!(NeoHookean::from_moduli(1e6, f64::INFINITY).d1, 0.0);
+    }
+
+    #[test]
+    fn epp_nan_not_reported_as_yielded() {
+        let (s, yielded) = elastic_perfectly_plastic(200e9, 250e6, f64::NAN);
+        assert!(s.is_nan());
+        assert!(!yielded);
     }
 }

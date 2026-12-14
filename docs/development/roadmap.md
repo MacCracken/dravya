@@ -1,7 +1,7 @@
 # Dravya Roadmap
 
 ## Status
-**v1.0.0** — API stable. 13 modules, 278 tests, 26 benchmarks, zero panics. Hardened via P(-1) with 9.6x principal stress speedup, Johnson-Cook, Neo-Hookean, Hashin, progressive failure, orthotropic 3D.
+**v1.2.1** — API stable. 15 modules (incl. `bridge`, `integration::soorat`), 366 unit + 10 integration tests (all features), 36 benchmarks, zero panics, `#![forbid(unsafe_code)]`. MSRV 1.100. Second P(-1) audit (1.2.1) fixed hardening return mapping, ASTM rainflow conformance, CLT coupling in progressive failure, thermal yield detection, Paris-law integration, crack-at-hole SIF, and small-section beam guards.
 
 ## Completed (P(-1) Hardening)
 - Material property verification against engineering handbooks
@@ -52,23 +52,42 @@
 - ~~Bilinear hardening (elastic-plastic with tangent modulus)~~ done
 - ~~Temperature-dependent material properties~~ done (TempDependentMaterial with linear interpolation)
 
-## Cross-Crate Bridges
+## Cross-Crate Bridges (done in 1.1.0 / 1.2.0)
 
-- [ ] `bridge.rs` module — primitive-value conversions for cross-crate material science
-- [ ] **impetus bridge**: collision force (N), contact area (m²) → stress (Pa); impact velocity → strain rate (1/s)
-- [ ] **ushma bridge**: temperature (K) → Young's modulus scaling (thermal softening); thermal strain → deformation
-- [ ] **bijli bridge**: E-field (V/m) → piezoelectric strain; magnetic flux (T) → magnetostrictive stress
-- [ ] **khanij bridge**: mineral composition → bulk material properties (density, stiffness); grain size → fracture toughness
+- [x] `bridge.rs` module — primitive-value conversions for cross-crate material science
+- [x] **sharira bridge**: bone density → E and yield (Carter-Hayes, Keyak), tendon stress/force, bone safety factor, impact fracture volume
+- [x] **impetus bridge**: collision force (N), contact area (m²) → stress (Pa); impact velocity → strain rate (1/s)
+- [x] **ushma bridge**: thermal strain; thermal gradient → stress scale
+- [x] **bijli bridge**: E-field (V/m) → piezoelectric stress; magnetic flux (T) → magnetostrictive strain
+- [x] **khanij bridge**: mineral fractions → density; grain size → toughness scale
+- [ ] ushma: temperature (K) → Young's modulus scaling (thermal softening) — use `TempDependentMaterial` until demanded
+- [ ] khanij: mineral composition → bulk stiffness (Voigt/Reuss/Hill bounds)
 
-## Soorat Integration
+## Soorat Integration (done in 1.2.0)
 
-- [ ] `integration/soorat.rs` module — feature-gated `soorat-compat`
-- [ ] **Stress/strain field**: 2D/3D grid of stress tensor magnitudes (von Mises, principal) for heatmap rendering
-- [ ] **Deformed geometry**: displacement field applied to mesh vertices for deformed shape rendering
-- [ ] **Fracture surface**: crack path coordinates and propagation data for line/surface rendering
-- [ ] **Fatigue map**: cycle count / damage fraction grid for color-coded surface rendering
+- [x] `integration/soorat.rs` module — feature-gated `soorat-compat`
+- [x] **Stress/strain field** heatmap data (`StressFieldVisualization`)
+- [x] **Deformed geometry** (`DeformationVisualization`)
+- [x] **Fracture surface** (`FractureVisualization`)
+- [x] **Fatigue map** (`FatigueDamageMap`)
+- [x] Validated `try_*` constructors (1.2.1)
 
-## v1.0.0 Criteria — MET
+## Backlog (from the 1.2.1 audit, demand-gated)
+
+- **fracture** — single crack at a hole (Bowie one-crack table; current fit is the symmetric pair); geometry factor Y in `critical_crack_length` / `paris_law_life`
+- **composite** — `try_abd_matrix` rejecting non-positive ply thickness; verify the WWFE-I T300/914C strengths against Soden, Hinton & Kaddour (1998) Table 1
+- **constitutive** — 3D J2 radial return for the hardening models (currently uniaxial)
+- **thermal** — let grid/network stress functions take a `ThermalConstraint` (they return the triaxial tensor today)
+
+## v2.0 candidates (breaking — collect, don't ship piecemeal)
+
+- `transient_thermal_stress_1d` → `Result<Vec<_>>` (ushma step errors are logged and stop the run today)
+- `progressive_failure` → return `ProgressiveFailureResult` (the tuple form cannot report convergence)
+- soorat `from_values` / `new` → make the validated `try_*` constructors the only ones
+- `#[non_exhaustive]` on public data structs that are likely to grow (hardening states, `ThermalStepResult`)
+- `Material::thermal_stress` → signed (−E·α·ΔT) to match the `thermal` module
+
+## v1.0.0 Criteria — MET (historical)
 - API frozen
 - Zero unwrap/panic in library code
 - 243 tests (233 unit + 10 integration)

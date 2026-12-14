@@ -7,6 +7,8 @@
 //! beam mechanics, fatigue life prediction, constitutive models, and fracture mechanics.
 //! Built on [`hisab`] for math.
 
+#![forbid(unsafe_code)]
+
 pub mod beam;
 pub mod bridge;
 pub mod composite;
@@ -25,6 +27,14 @@ pub mod logging;
 
 #[cfg(feature = "thermal")]
 pub mod thermal;
+
+/// Log a degenerate-input fallback. Kept out of line and `#[cold]` so the
+/// warning machinery does not bloat (or block inlining of) hot numeric paths.
+#[cold]
+#[inline(never)]
+pub(crate) fn warn_fallback(context: &'static str, detail: &'static str, value: f64) {
+    tracing::warn!("{context}: {detail} (value={value}), using fallback");
+}
 
 // Core types
 pub use error::{DravyaError, Result};
@@ -79,9 +89,10 @@ pub use constitutive::{
 
 // Composite
 pub use composite::{
-    AbdMatrix, DegradationFactors, HashinResult, Lamina, Ply, PlyStress, StrainAllowables,
-    abd_inverse, abd_matrix, hashin_failure, max_strain_failure_index, max_stress_failure_index,
-    progressive_failure, transform_stress_to_material, tsai_hill_failure_index,
+    AbdMatrix, DegradationFactors, HashinResult, Lamina, Ply, PlyStress, ProgressiveFailureResult,
+    StrainAllowables, abd_inverse, abd_matrix, hashin_failure, hashin_failure_with_alpha,
+    laminate_ply_stresses, max_strain_failure_index, max_stress_failure_index, progressive_failure,
+    progressive_failure_detailed, transform_stress_to_material, tsai_hill_failure_index,
     tsai_wu_failure_index, tsai_wu_failure_index_custom,
 };
 

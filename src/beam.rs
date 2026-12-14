@@ -1,4 +1,8 @@
 //! Beam mechanics: deflection, bending/shear/torsion stress, buckling, and cross-section properties.
+//!
+//! All functions are unit-agnostic (any consistent unit system works). Degenerate
+//! inputs are detected only when a denominator is exactly zero, so very small but
+//! physical sections (wires, thin strips, MEMS cantilevers) are computed normally.
 
 use std::f64::consts::PI;
 
@@ -14,7 +18,8 @@ pub fn cantilever_deflection(
     moment_of_inertia: f64,
 ) -> f64 {
     let denom = 3.0 * youngs_modulus * moment_of_inertia;
-    if denom.abs() < hisab::EPSILON_F64 {
+    if denom == 0.0 {
+        crate::warn_fallback("cantilever_deflection", "zero denominator; 0.0", 0.0);
         return 0.0;
     }
     force * length.powi(3) / denom
@@ -31,7 +36,8 @@ pub fn cantilever_deflection_udl(
     moment_of_inertia: f64,
 ) -> f64 {
     let denom = 8.0 * youngs_modulus * moment_of_inertia;
-    if denom.abs() < hisab::EPSILON_F64 {
+    if denom == 0.0 {
+        crate::warn_fallback("cantilever_deflection_udl", "zero denominator; 0.0", 0.0);
         return 0.0;
     }
     load_per_length * length.powi(4) / denom
@@ -48,7 +54,8 @@ pub fn simply_supported_deflection(
     moment_of_inertia: f64,
 ) -> f64 {
     let denom = 48.0 * youngs_modulus * moment_of_inertia;
-    if denom.abs() < hisab::EPSILON_F64 {
+    if denom == 0.0 {
+        crate::warn_fallback("simply_supported_deflection", "zero denominator; 0.0", 0.0);
         return 0.0;
     }
     force * length.powi(3) / denom
@@ -65,7 +72,12 @@ pub fn simply_supported_deflection_udl(
     moment_of_inertia: f64,
 ) -> f64 {
     let denom = 384.0 * youngs_modulus * moment_of_inertia;
-    if denom.abs() < hisab::EPSILON_F64 {
+    if denom == 0.0 {
+        crate::warn_fallback(
+            "simply_supported_deflection_udl",
+            "zero denominator; 0.0",
+            0.0,
+        );
         return 0.0;
     }
     5.0 * load_per_length * length.powi(4) / denom
@@ -82,7 +94,8 @@ pub fn fixed_fixed_deflection(
     moment_of_inertia: f64,
 ) -> f64 {
     let denom = 192.0 * youngs_modulus * moment_of_inertia;
-    if denom.abs() < hisab::EPSILON_F64 {
+    if denom == 0.0 {
+        crate::warn_fallback("fixed_fixed_deflection", "zero denominator; 0.0", 0.0);
         return 0.0;
     }
     force * length.powi(3) / denom
@@ -94,7 +107,8 @@ pub fn fixed_fixed_deflection(
 #[must_use]
 #[inline]
 pub fn bending_stress(moment: f64, distance_from_neutral: f64, moment_of_inertia: f64) -> f64 {
-    if moment_of_inertia.abs() < hisab::EPSILON_F64 {
+    if moment_of_inertia == 0.0 {
+        crate::warn_fallback("bending_stress", "zero moment of inertia; 0.0", 0.0);
         return 0.0;
     }
     moment * distance_from_neutral / moment_of_inertia
@@ -113,7 +127,8 @@ pub fn shear_stress_beam(
     width: f64,
 ) -> f64 {
     let denom = moment_of_inertia * width;
-    if denom.abs() < hisab::EPSILON_F64 {
+    if denom == 0.0 {
+        crate::warn_fallback("shear_stress_beam", "zero denominator; 0.0", 0.0);
         return 0.0;
     }
     shear_force * first_moment / denom
@@ -123,7 +138,8 @@ pub fn shear_stress_beam(
 #[must_use]
 #[inline]
 pub fn torsional_stress(torque: f64, radius: f64, polar_moment: f64) -> f64 {
-    if polar_moment.abs() < hisab::EPSILON_F64 {
+    if polar_moment == 0.0 {
+        crate::warn_fallback("torsional_stress", "zero polar moment; 0.0", 0.0);
         return 0.0;
     }
     torque * radius / polar_moment
@@ -134,7 +150,8 @@ pub fn torsional_stress(torque: f64, radius: f64, polar_moment: f64) -> f64 {
 #[inline]
 pub fn angle_of_twist(torque: f64, length: f64, shear_modulus: f64, polar_moment: f64) -> f64 {
     let denom = shear_modulus * polar_moment;
-    if denom.abs() < hisab::EPSILON_F64 {
+    if denom == 0.0 {
+        crate::warn_fallback("angle_of_twist", "zero denominator; 0.0", 0.0);
         return 0.0;
     }
     torque * length / denom
@@ -157,7 +174,8 @@ pub fn euler_buckling_load(
     effective_length: f64,
 ) -> f64 {
     let denom = effective_length * effective_length;
-    if denom.abs() < hisab::EPSILON_F64 {
+    if denom == 0.0 {
+        crate::warn_fallback("euler_buckling_load", "zero denominator; 0.0", 0.0);
         return 0.0;
     }
     PI * PI * youngs_modulus * moment_of_inertia / denom
@@ -364,5 +382,51 @@ mod tests {
     fn section_modulus_circle_basic() {
         let s = section_modulus_circle(0.025);
         assert!(s > 0.0);
+    }
+
+    // --- Small-section regression tests (absolute-epsilon guard bug) ---
+
+    #[test]
+    fn thin_strip_bending_stress_nonzero() {
+        // 10 mm x 1 mm strip: I = 8.33e-13 m^4 (below the old 1e-12 guard).
+        let i = moment_of_inertia_rect(0.01, 0.001);
+        assert!(i < 1e-12);
+        let sigma = bending_stress(1.0, 0.0005, i);
+        // M*y/I = 1 * 0.0005 / 8.333e-13 = 600 MPa
+        assert!(
+            (sigma - 600e6).abs() / 600e6 < 1e-9,
+            "thin strip bending stress should be 600 MPa, got {sigma}"
+        );
+        let tau = shear_stress_beam(10.0, 1.25e-9, i, 0.01);
+        // V*Q/(I*b) = 10 * 1.25e-9 / (8.333e-13 * 0.01) = 1.5 MPa
+        assert!((tau - 1.5e6).abs() / 1.5e6 < 1e-9, "got {tau}");
+    }
+
+    #[test]
+    fn wire_torsion_nonzero() {
+        // 1 mm diameter wire: J = 9.82e-14 m^4.
+        let j = polar_moment_circle(0.0005);
+        let tau = torsional_stress(0.01, 0.0005, j);
+        // T*r/J = 16T/(pi d^3) = 16*0.01/(pi*1e-9) = 50.93 MPa
+        let expected = 16.0 * 0.01 / (PI * 1e-9);
+        assert!((tau - expected).abs() / expected < 1e-12, "got {tau}");
+        let theta = angle_of_twist(0.01, 1.0, 80e9, j);
+        assert!(theta > 0.0, "wire twist should be non-zero");
+    }
+
+    #[test]
+    fn mems_cantilever_deflection_nonzero() {
+        // AFM-style silicon cantilever: 100 um x 10 um x 1 um, E = 170 GPa.
+        let i = moment_of_inertia_rect(10e-6, 1e-6);
+        let delta = cantilever_deflection(1e-9, 100e-6, 170e9, i);
+        // F L^3 / (3 E I) = 1e-9 * 1e-12 / (3 * 170e9 * 8.333e-25) = 2.353e-9 m
+        let expected = 1e-9 * 1e-12 / (3.0 * 170e9 * i);
+        assert!(delta > 0.0);
+        assert!((delta - expected).abs() / expected < 1e-12, "got {delta}");
+        assert!(cantilever_deflection_udl(1e-3, 100e-6, 170e9, i) > 0.0);
+        assert!(simply_supported_deflection(1e-9, 100e-6, 170e9, i) > 0.0);
+        assert!(simply_supported_deflection_udl(1e-3, 100e-6, 170e9, i) > 0.0);
+        assert!(fixed_fixed_deflection(1e-9, 100e-6, 170e9, i) > 0.0);
+        assert!(euler_buckling_load(170e9, i, 100e-6) > 0.0);
     }
 }

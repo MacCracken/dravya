@@ -1,5 +1,156 @@
 # Changelog
 
+## [1.2.1] - 2026-12-14
+
+Toolchain and dependency refresh plus a P(-1) audit. Most items are bug fixes; several change
+documented edge-case return values, and two add a public struct field (see **Breaking**).
+
+### Breaking
+Narrow source break for code that builds these structs with a struct literal. Code that uses the
+constructors, or deserializes JSON written by 1.2.0, is unaffected.
+- **constitutive** — `IsotropicHardening`, `KinematicHardening` and `CombinedHardening` gain a
+  `plastic_strain: f64` field (`#[serde(default)]`). Migration: use `::new(..)`, or add
+  `plastic_strain: 0.0` to the literal.
+- **thermal** — `ThermalStepResult` gains `signed_stress: Vec<f64>`. Migration: add the field,
+  holding the in-plane biaxial stress per node (or `vec![]` if it is unused).
+
+### Changed
+- **toolchain** — MSRV 1.89 → **1.100** (edition 2024 remains the latest edition). CI's MSRV job
+  runs 1.100; actions bumped to `checkout@v7`, `codecov-action@v7`, `action-gh-release@v3`; tool
+  installs use `--locked`; CI also runs `cargo test --no-default-features`.
+- **dependencies** — hisab 1.3.0 → 1.4.0 (now `default-features = false, features = ["num"]`),
+  ushma 1.3.0 → 1.4.0 (optional; `default-features = false, features = ["material", "numerical"]`),
+  serde 1.0.230, thiserror 2.0.21, tracing 0.1.44, tracing-subscriber 0.3.23. Dev: criterion
+  0.5 → 0.8.2 (benches use `std::hint::black_box`), serde_json 1.0.157.
+- **manifest** — `license` uses the non-deprecated SPDX id `GPL-3.0-only`; dropped the redundant
+  `homepage` (cargo 1.100 lints it). `deny.toml` moved to the v2 schema.
+- **lib** — `#![forbid(unsafe_code)]`, enforcing what SECURITY.md already stated.
+- **fatigue** — mean-stress corrections (Goodman/Gerber/Soderberg): compressive mean stress
+  returns σ_a unchanged (Shigley; Gerber previously penalised compression and Goodman/Soderberg gave
+  an unconservative credit); the static-failure region and a non-positive strength return
+  `f64::INFINITY` (was 0.0). `basquin_cycles*` return `f64::INFINITY` for zero amplitude (was 0).
+  `miners_rule` counts N ≤ 0 with n > 0 as infinite damage (was ignored). Together these make a
+  static overload chain into a predicted failure instead of zero damage.
+- **fatigue** — `marin_size_factor` uses current Shigley Eq. 6-20 (1.24·d^−0.107 up to 51 mm,
+  1.51·d^−0.157 to 254 mm, clamped above); was the 5th-edition 1.189·d^−0.097 that extrapolated
+  without bound (8% non-conservative at 200 mm). `stress_ratio` returns −∞ / 1 when σ_max = 0.
+- **fracture** — `paris_law_life` is evaluated in closed form; `n_steps` is ignored and kept for
+  API compatibility. Δσ ≤ 0 or C ≤ 0 → `f64::INFINITY` (was 0). `ki_center_crack_finite` uses
+  Tada's ~0.1%-accurate refinement of the Feddersen secant and returns ∞ once 2a ≥ W (was NaN).
+  `critical_crack_length` returns ∞ for σ ≤ 0; `fracture_stress` returns ∞ for a ≤ 0.
+- **thermal** — yield checks (`find_thermal_yield_1d`, `transient_thermal_stress_1d`) use the
+  biaxial constrained-plate model; `max_thermal_delta_t` is now σ_y(1 − ν)/(E|α|) (72.9 K for
+  steel, was 41.7 K from a hydrostatic, non-yield criterion). `constrained_thermal_stress` keeps the
+  triaxial model and returns ±∞ as ν → 0.5 (was 0).
+- **composite** — `Lamina::carbon_epoxy()` strengths set to the WWFE-I T300/914C values
+  (Xc 900, Yt 27, Yc 200, S12 80 MPa; were 1200/50/250/70 under a "T300/914C" label).
+  `hashin_failure` fiber tension applies only for σ1 > 0 (pure shear no longer reports fiber
+  failure). Any zero strength makes every Hashin mode ∞ (was NaN → "not failed").
+- **constitutive** — `ramberg_osgood_stress` returns `Err(InvalidParameter)` for E ≤ 0, K ≤ 0 or
+  n < 1 (E = 0 returned `Ok(0.0)`); `ramberg_osgood_strain` with K ≤ 0 returns the elastic part
+  (was 0). `stiffness_matrix` and `Orthotropic3D::stiffness_matrix` return zeros (with a warning)
+  for inadmissible Poisson ratios instead of an indefinite matrix. `NeoHookean::strain_energy`
+  returns ∞ for J ≤ 0 (was 0); `uniaxial_stress`/`uniaxial_tangent` return 0 for λ ≤ 0.
+- **bridge** — `bone_density_to_yield_strength` uses Keyak's ash-density relations with
+  ρ_ash = 0.6 ρ_app (cortical bone 130 MPa, was 414 MPa). `magnetic_to_magnetostrictive_strain`
+  is λ_s(B/B_sat)² clamped at saturation (the 3/2 factor gave 1.5 λ_s at saturation and grew without
+  bound). `mineral_fractions_to_density` returns 0 for mismatched lengths or negative/non-finite
+  fractions (was silently truncated).
+- **elastic** — silent 0.0 fallbacks now log `tracing::warn!`; `plane_strain_modulus` docs say it
+  is C11, not the fracture-mechanics E' = E/(1 − ν²).
+
+### Added
+- **constitutive** — `plastic_strain` state on the hardening models (see Fixed).
+- **composite** — `laminate_ply_stresses` (bottom/top ply stresses from N and M through the full
+  ABD inverse), `progressive_failure_detailed` + `ProgressiveFailureResult` (`converged`,
+  `collapsed`, per-ply fiber/matrix flags), `hashin_failure_with_alpha` (α = 0 Hashin-Rotem),
+  `HashinResult::fiber_index` / `matrix_index`, `Lamina::validate`.
+- **thermal** — `ThermalConstraint` (`Uniaxial` / `Biaxial` / `Triaxial`),
+  `constrained_thermal_stress_with`, `max_thermal_delta_t_with`, `ThermalStepResult::signed_stress`.
+- **integration/soorat** — validated `StressFieldVisualization::try_from_values`,
+  `DeformationVisualization::try_new`, `FatigueDamageMap::try_from_values`.
+- **benchmarks** — 10 new: bending_stress_thin_strip, temp_dependent_at_temperature,
+  paris_law_life, ki_crack_at_hole, rainflow_periodic_100, extract_turning_points_1000, hashin,
+  progressive_failure_4ply, kin_hardening_cycle, ramberg_osgood_stress_n20.
+- **tests** — 304 → 366 unit tests (all features), including ASTM E1049 Fig. 6, Bowie/Tada limits,
+  CLT force/moment equilibrium, and independent Paris-law integration.
+
+### Fixed
+- **constitutive** — hardening return mapping used σ_trial = E·ε_total, forgetting prior plastic
+  strain: re-applying the same strain hardened again (285.7 → 319.7 MPa), unloading to ε = 0.004
+  gave 310 MPa instead of 85.7 MPa, and kinematic hardening had no Bauschinger reverse yield.
+  Trial stress is now E(ε − ε_p) with signed ε_p tracked in the state.
+- **constitutive** — Ramberg-Osgood inverse started Newton at E·ε, far above the root, and failed
+  to converge for large n (n = 20, ε = 0.2); it now starts from min(E|ε|, K|ε|^(1/n)), an upper
+  bound on a convex residual, and converges in a few iterations.
+- **fatigue** — `rainflow_count` skipped ASTM E1049 step 5 (a range containing the starting point
+  is a half cycle), so it lost the history's largest range: the standard's Fig. 6 example now
+  matches the published count exactly. `rainflow_count_periodic` now rotates to the largest
+  |extremum|, re-extracts turning points after the rotation, and counts full cycles only (§5.4.5).
+  `extract_turning_points` dropped plateau extrema (`[0,5,5,0]` → `[0,0]`) and NaN neighbours.
+- **fatigue** — `sn_interpolate` returned `None` for every input when the data was sorted
+  ascending.
+- **fracture** — `ki_crack_at_hole` used an approximation that gave F = 1.5 for short cracks
+  (should be 3.36) and grew like √(a/r) for long ones; it now uses Tada's
+  F = ½(3 − s)[1 + 1.243(1 − s)³], matching Bowie's two-crack table to ~1%.
+- **fracture** — `paris_law_life` Simpson integration on a uniform grid overestimated life by up to
+  ~2× for large a_f/a_i and returned NaN for slow growth (an absolute 1e-12 m/cycle cutoff); the
+  closed form is exact.
+- **composite** — `progressive_failure` used only A⁻¹, ignoring bending-extension coupling, which
+  under-predicted ply stresses up to 5× for unsymmetric layups. It now uses the full ABD inverse and
+  checks both faces of each ply. Plies that failed in one mode were never re-checked, so fiber
+  failure after matrix cracking went unreported.
+- **composite** — `abd_inverse` docs showed the lower-left compliance block as `b`; it is `bᵀ`.
+  Failure indices propagate NaN instead of `f64::max` silently discarding it.
+- **thermal** — yield detection could never fire: the triaxial constrained stress is hydrostatic
+  (σ_vm = 0), so `find_thermal_yield_1d`, `time_to_yield`, `peak_thermal_stress` and
+  `thermal_fatigue_damage` always reported nothing. Thermal fatigue now rainflow-counts the signed
+  stress, so cycles through the stress-free temperature count.
+- **thermal** — `transient_thermal_stress_1d` discarded ushma 1.4's step errors (dt ≤ 0 or NaN
+  produced a frozen grid with negative/NaN times); invalid dt now returns no steps and a failed
+  step stops the run with a warning.
+- **beam** — every degenerate-input guard compared a dimensional quantity (I, E·I, J) to an
+  absolute 1e-12, so ordinary small sections returned 0: bending stress of a 10 mm × 1 mm strip,
+  torsion of a 1 mm wire, MEMS cantilever deflection. Guards now trigger only on an exact zero.
+- **material** — `Material::new` accepted NaN/∞ for every field (`NaN <= 0.0` is false); it now
+  rejects them, including the previously unchecked thermal expansion. `TempDependentMaterial`
+  rejects non-finite temperatures and no longer misorders points.
+- **integration/soorat** — `from_values` min/max used `f64::MAX`/`MIN` sentinels for empty or
+  all-NaN input and let ±∞ through (which serializes to JSON `null` and fails to deserialize);
+  they now cover finite values only and warn on length mismatches.
+
+### Performance
+A/B in one session: HEAD (1.2.0 code) vs 1.2.1, same compiler (rustc 1.100.1), dependencies,
+criterion 0.8.2 and benchmark file; criterion median. Code unchanged by this release moved within
+±5% between runs, which is the noise floor.
+
+| Benchmark | 1.2.0 | 1.2.1 | Change |
+|---|---:|---:|---|
+| `fracture/paris_law_life` | 19.8 µs | 36 ns | −99.8%: closed form replaces 1000-panel Simpson |
+| `constitutive/ramberg_osgood_stress_n20` | 1724 ns | 118 ns | −93%: converges (was 50 iterations then `Err`) |
+| `fatigue/rainflow_100` | 1365 ns | 477 ns | −65%: O(1) starting-point index, no re-push churn |
+| `fracture/ki_crack_at_hole` | 4.46 ns | 3.51 ns | −21% |
+| `constitutive/stress_from_strain` | 9.03 ns | 7.50 ns | −17%: explicit `#[inline]` |
+| `constitutive/ramberg_osgood_stress` | 207 ns | 186 ns | −10%: better Newton start |
+
+Costs of correctness fixes (slower by design):
+
+| Benchmark | 1.2.0 | 1.2.1 | Why |
+|---|---:|---:|---|
+| `composite/progressive_failure_4ply` | 438 ns | 2.2 µs | full ABD inverse, both ply faces, extra passes to catch fiber-after-matrix failure (a stack-only 6×6 Gauss-Jordan replaces the heap-allocating inverse to keep this down) |
+| `constitutive/kin_hardening_cycle` | 14.3 ns | 30.5 ns | reverse yielding on unload is now computed |
+| `fatigue/extract_turning_points_1000` | 902 ns | 1092 ns | plateau/NaN detection (independent-window fast path kept) |
+| `material/temp_dependent_at_temperature` | 10.5 ns | 11.2 ns | NaN guard |
+| `composite/hashin` | 3.41 ns | 4.04 ns | zero-strength guard |
+| `constitutive/iso_hardening` | 2.07 ns | 2.36 ns | signed plastic strain in the state |
+
+Degenerate-input warnings go through one `#[cold]`, out-of-line helper, so they do not block
+inlining of hot paths (`stiffness_matrix` went 7.8 → 15.2 ns before this, and is back to 8.0 ns).
+
+### Security
+- **material** — `TempDependentMaterial` deserialization goes through `new`, so untrusted JSON with
+  an empty `points` table can no longer construct a value that panics on `at_temperature`.
+
 ## [1.2.0]
 
 ### Added

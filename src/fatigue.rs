@@ -9,16 +9,28 @@
 ///
 /// Note: if using the standard reversal-based coefficient σ_f', convert
 /// via A = σ_f' * 2^b, or use [`basquin_cycles_reversals`] directly.
+///
+/// Zero amplitude returns `f64::INFINITY` (no damage); an infinite amplitude
+/// (e.g. a mean-stress correction in the static-failure region) returns 0.
+/// Invalid inputs (zero coefficient/exponent, negative or NaN amplitude)
+/// return 0.0 with a `tracing` warning.
 #[must_use]
 pub fn basquin_cycles(
     stress_amplitude: f64,
     fatigue_strength_coeff: f64,
     fatigue_exponent: f64,
 ) -> f64 {
+    if stress_amplitude == 0.0 {
+        return f64::INFINITY;
+    }
     if fatigue_strength_coeff.abs() < hisab::EPSILON_F64
         || fatigue_exponent.abs() < hisab::EPSILON_F64
-        || stress_amplitude <= 0.0
+        || stress_amplitude.is_nan()
+        || stress_amplitude < 0.0
     {
+        tracing::warn!(
+            "basquin_cycles: invalid input (amplitude={stress_amplitude}), returning 0.0"
+        );
         return 0.0;
     }
     (stress_amplitude / fatigue_strength_coeff).powf(1.0 / fatigue_exponent)
@@ -32,16 +44,27 @@ pub fn basquin_cycles(
 ///
 /// σ_f' = fatigue strength coefficient (from handbooks, reversal-based),
 /// b = fatigue exponent (negative).
+///
+/// Edge cases follow [`basquin_cycles`]: zero amplitude → `f64::INFINITY`.
 #[must_use]
 pub fn basquin_cycles_reversals(
     stress_amplitude: f64,
     fatigue_strength_coeff: f64,
     fatigue_exponent: f64,
 ) -> f64 {
+    if stress_amplitude == 0.0 {
+        return f64::INFINITY;
+    }
     if fatigue_strength_coeff.abs() < hisab::EPSILON_F64
         || fatigue_exponent.abs() < hisab::EPSILON_F64
-        || stress_amplitude <= 0.0
+        || stress_amplitude.is_nan()
+        || stress_amplitude < 0.0
     {
+        crate::warn_fallback(
+            "basquin_cycles_reversals",
+            "invalid input; 0.0",
+            stress_amplitude,
+        );
         return 0.0;
     }
     0.5 * (stress_amplitude / fatigue_strength_coeff).powf(1.0 / fatigue_exponent)
@@ -52,15 +75,23 @@ pub fn basquin_cycles_reversals(
 /// D = Σ(n_i / N_i)
 ///
 /// Failure when D >= 1.0. Input: slice of (cycles_applied, cycles_to_failure) pairs.
+///
+/// A block with N_i ≤ 0 (immediate failure, e.g. static overload) and n_i > 0
+/// contributes infinite damage; blocks with n_i = 0 contribute nothing;
+/// N_i = ∞ (below the endurance limit) contributes nothing.
 #[must_use]
 pub fn miners_rule(load_cycles: &[(f64, f64)]) -> f64 {
     load_cycles
         .iter()
-        .map(
-            |&(ni, n_total)| {
-                if n_total <= 0.0 { 0.0 } else { ni / n_total }
-            },
-        )
+        .map(|&(ni, n_total)| {
+            if ni == 0.0 {
+                0.0
+            } else if n_total <= 0.0 {
+                f64::INFINITY
+            } else {
+                ni / n_total
+            }
+        })
         .sum()
 }
 
@@ -92,27 +123,38 @@ pub fn is_fatigue_failure(damage: f64) -> bool {
 /// σ_ar = σ_a / (1 - σ_m / σ_uts)
 ///
 /// σ_a = stress amplitude, σ_m = mean stress, σ_uts = ultimate tensile strength.
-/// Returns 0.0 if σ_m >= σ_uts (static failure region).
+///
+/// - σ_m ≤ 0: returns σ_a unchanged (Shigley: no credit is taken for a
+///   compressive mean stress).
+/// - σ_m ≥ σ_uts (static failure region) or σ_uts ≤ 0: returns
+///   `f64::INFINITY`, so chained life calculations predict immediate failure.
 #[must_use]
 #[inline]
 pub fn goodman_correction(stress_amplitude: f64, mean_stress: f64, uts: f64) -> f64 {
-    let denom = 1.0 - mean_stress / uts;
-    if denom <= hisab::EPSILON_F64 {
-        return 0.0;
-    }
-    stress_amplitude / denom
+    linear_mean_stress_correction("goodman_correction", stress_amplitude, mean_stress, uts)
 }
 
 /// Gerber mean-stress correction (parabolic).
 ///
 /// σ_ar = σ_a / (1 - (σ_m / σ_uts)^2)
+///
+/// Same edge cases as [`goodman_correction`]: compressive mean stress returns
+/// σ_a (the symmetric parabola would otherwise penalise compression), and the
+/// static-failure region returns `f64::INFINITY`.
 #[must_use]
 #[inline]
 pub fn gerber_correction(stress_amplitude: f64, mean_stress: f64, uts: f64) -> f64 {
+    if mean_stress <= 0.0 {
+        return stress_amplitude;
+    }
+    if uts.is_nan() || uts <= 0.0 {
+        crate::warn_fallback("gerber_correction", "non-positive uts; infinity", uts);
+        return f64::INFINITY;
+    }
     let ratio = mean_stress / uts;
     let denom = 1.0 - ratio * ratio;
     if denom <= hisab::EPSILON_F64 {
-        return 0.0;
+        return f64::INFINITY;
     }
     stress_amplitude / denom
 }
@@ -120,12 +162,37 @@ pub fn gerber_correction(stress_amplitude: f64, mean_stress: f64, uts: f64) -> f
 /// Soderberg mean-stress correction (conservative, uses yield).
 ///
 /// σ_ar = σ_a / (1 - σ_m / σ_y)
+///
+/// Same edge cases as [`goodman_correction`], with σ_y in place of σ_uts.
 #[must_use]
 #[inline]
 pub fn soderberg_correction(stress_amplitude: f64, mean_stress: f64, yield_strength: f64) -> f64 {
-    let denom = 1.0 - mean_stress / yield_strength;
+    linear_mean_stress_correction(
+        "soderberg_correction",
+        stress_amplitude,
+        mean_stress,
+        yield_strength,
+    )
+}
+
+/// Shared Goodman / Soderberg form σ_a / (1 − σ_m / S).
+#[inline]
+fn linear_mean_stress_correction(
+    name: &'static str,
+    stress_amplitude: f64,
+    mean_stress: f64,
+    strength: f64,
+) -> f64 {
+    if mean_stress <= 0.0 {
+        return stress_amplitude;
+    }
+    if strength.is_nan() || strength <= 0.0 {
+        crate::warn_fallback(name, "non-positive strength; infinity", strength);
+        return f64::INFINITY;
+    }
+    let denom = 1.0 - mean_stress / strength;
     if denom <= hisab::EPSILON_F64 {
-        return 0.0;
+        return f64::INFINITY;
     }
     stress_amplitude / denom
 }
@@ -133,11 +200,20 @@ pub fn soderberg_correction(stress_amplitude: f64, mean_stress: f64, yield_stren
 /// Stress ratio R = σ_min / σ_max.
 ///
 /// R = -1 is fully reversed, R = 0 is zero-to-tension, R = 1 is static.
+///
+/// When σ_max = 0: R = −∞ for σ_min < 0 (zero-to-compression), and R = 1 when
+/// both are zero (no load, treated as static).
 #[must_use]
 #[inline]
 pub fn stress_ratio(sigma_min: f64, sigma_max: f64) -> f64 {
     if sigma_max.abs() < hisab::EPSILON_F64 {
-        return 0.0;
+        return if sigma_min < 0.0 {
+            f64::NEG_INFINITY
+        } else if sigma_min > 0.0 {
+            f64::INFINITY
+        } else {
+            1.0
+        };
     }
     sigma_min / sigma_max
 }
@@ -215,7 +291,9 @@ pub fn coffin_manson_transition_life(
 /// - Hot-rolled: a = 57.7, b = -0.718
 /// - As-forged: a = 272, b = -0.995
 ///
-/// `uts` in Pa, `a_coeff`/`b_exp` from the table above (a in Pa-compatible units).
+/// `uts` in Pa (converted to MPa internally); `a_coeff`/`b_exp` are the
+/// MPa-based table values above, used as-is. The tables are fitted for steels
+/// (σ_uts ≳ 300 MPa); at low strengths k_a can exceed 1.
 #[must_use]
 #[inline]
 pub fn marin_surface_factor(a_coeff: f64, b_exp: f64, uts: f64) -> f64 {
@@ -227,24 +305,34 @@ pub fn marin_surface_factor(a_coeff: f64, b_exp: f64, uts: f64) -> f64 {
     a_coeff * uts_mpa.powf(b_exp)
 }
 
-/// Size factor k_b (Marin) for rotating round specimens.
+/// Size factor k_b (Marin) for round bars in bending or torsion
+/// (Shigley, *Mechanical Engineering Design*, 9th–11th ed., Eq. 6-20):
 ///
-/// - d <= 8 mm: k_b = 1.0
-/// - 8 < d <= 250 mm: k_b = 1.189 * d^(-0.097)
+/// - d <= 7.62 mm: k_b = 1.0 (the R. R. Moore specimen size; no credit is
+///   taken for smaller sections)
+/// - 7.62 < d <= 51 mm: k_b = 1.24 * d^(-0.107)
+/// - 51 < d <= 254 mm: k_b = 1.51 * d^(-0.157)
+/// - d > 254 mm: outside the fitted range; clamped to the 254 mm value
+///   (≈ 0.633) with a `tracing` warning
 ///
-/// `diameter` in meters.
+/// For axial loading use k_b = 1. `diameter` in meters.
 #[must_use]
 #[inline]
 pub fn marin_size_factor(diameter: f64) -> f64 {
     let d_mm = diameter * 1000.0;
-    if d_mm <= 8.0 {
+    if d_mm <= 7.62 {
         1.0
+    } else if d_mm <= 51.0 {
+        1.24 * d_mm.powf(-0.107)
+    } else if d_mm <= 254.0 {
+        1.51 * d_mm.powf(-0.157)
     } else {
-        1.189 * d_mm.powf(-0.097)
+        tracing::warn!("marin_size_factor: d={d_mm} mm exceeds 254 mm, clamping");
+        1.51 * 254.0_f64.powf(-0.157)
     }
 }
 
-/// Reliability factor k_c (Marin).
+/// Reliability factor k_e (Marin; called k_c in some older texts).
 ///
 /// Standard values:
 /// - 50% reliability: 1.000
@@ -254,7 +342,7 @@ pub fn marin_size_factor(diameter: f64) -> f64 {
 /// - 99.9%: 0.753
 /// - 99.99%: 0.702
 ///
-/// Uses the z-score approximation: k_c = 1 - 0.08 * z
+/// Uses the z-score approximation: k_e = 1 - 0.08 * z
 /// where z is the standard normal quantile.
 #[must_use]
 #[inline]
@@ -276,47 +364,60 @@ pub fn marin_corrected_endurance(base_endurance: f64, factors: &[f64]) -> f64 {
 // --- Rainflow cycle counting ---
 
 /// Extract fatigue cycles from a load history using the rainflow algorithm
-/// (ASTM E1049-85 three-point method).
+/// (ASTM E1049-85 §5.4.4, three-point method with the starting-point rule).
 ///
-/// Input: slice of stress peaks/valleys (turning points only — monotonic
-/// segments should be pre-filtered to extrema).
+/// Input: slice of stress peaks/valleys (turning points only — use
+/// [`extract_turning_points`] on a raw signal first).
 ///
 /// Returns a list of (stress_range, mean_stress, count) tuples.
-/// Half-cycles are counted as 0.5. For periodic signals, use
-/// [`rainflow_count_periodic`] which eliminates residue.
+/// A range that contains the starting point is counted as a half cycle (0.5)
+/// and the residue is counted as half cycles, as the standard requires.
+/// For repeating histories use [`rainflow_count_periodic`], which counts only
+/// full cycles.
 #[must_use]
 pub fn rainflow_count(peaks: &[f64]) -> Vec<(f64, f64, f64)> {
+    rainflow_core(peaks, false)
+}
+
+/// Shared rainflow loop. `repeating` selects ASTM E1049 §5.4.5 (every range
+/// counted as a full cycle) instead of §5.4.4 (starting-point half cycles).
+fn rainflow_core(peaks: &[f64], repeating: bool) -> Vec<(f64, f64, f64)> {
     if peaks.len() < 2 {
         return Vec::new();
     }
 
     let mut cycles = Vec::new();
     let mut stack: Vec<f64> = Vec::with_capacity(peaks.len());
+    // Index of the current starting point S in `stack`; points before it
+    // have been discarded (O(1) instead of Vec::remove(0)).
+    let mut start = 0usize;
 
     for &peak in peaks {
         stack.push(peak);
-        while stack.len() >= 3 {
+        while stack.len() - start >= 3 {
             let n = stack.len();
-            let range_last = (stack[n - 1] - stack[n - 2]).abs();
-            let range_prev = (stack[n - 2] - stack[n - 3]).abs();
-
-            if range_last >= range_prev {
-                let s_max = stack[n - 2].max(stack[n - 3]);
-                let s_min = stack[n - 2].min(stack[n - 3]);
-                cycles.push((s_max - s_min, (s_max + s_min) / 2.0, 1.0));
-                // Pop the last, remove the two cycle points, re-push last
-                let last = stack.pop().unwrap_or(0.0);
-                stack.pop();
-                stack.pop();
-                stack.push(last);
-            } else {
+            let range_x = (stack[n - 1] - stack[n - 2]).abs();
+            let range_y = (stack[n - 2] - stack[n - 3]).abs();
+            if range_x < range_y {
                 break;
+            }
+            let mean_y = (stack[n - 2] + stack[n - 3]) / 2.0;
+            if !repeating && n - 3 == start {
+                // Step 5: Y contains the starting point — half cycle, drop S.
+                cycles.push((range_y, mean_y, 0.5));
+                start += 1;
+            } else {
+                // Step 4: full cycle, discard both points of Y.
+                cycles.push((range_y, mean_y, 1.0));
+                let last = stack[n - 1];
+                stack.truncate(n - 3);
+                stack.push(last);
             }
         }
     }
 
-    // Remaining points form half-cycles (residue)
-    for window in stack.windows(2) {
+    // Step 6: remaining ranges are half cycles (residue).
+    for window in stack[start..].windows(2) {
         let range = (window[1] - window[0]).abs();
         let mean = (window[1] + window[0]) / 2.0;
         cycles.push((range, mean, 0.5));
@@ -325,57 +426,92 @@ pub fn rainflow_count(peaks: &[f64]) -> Vec<(f64, f64, f64)> {
     cycles
 }
 
-/// Rainflow counting for periodic signals.
+/// Rainflow counting for periodic (repeating) signals.
 ///
-/// Rearranges the signal to start at the overall maximum, wraps the
-/// residue, and re-counts to eliminate half-cycles. This is the standard
-/// approach per ASTM E1049-85 for repeating load histories.
+/// Per ASTM E1049-85 §5.4.5: one period of the signal is rotated to start
+/// (and end) at the extremum with the largest absolute value, re-reduced to
+/// turning points, and counted with every range as a full cycle. Pass one
+/// period; a trailing point equal to the first (a closed period) is fine.
 #[must_use]
 pub fn rainflow_count_periodic(peaks: &[f64]) -> Vec<(f64, f64, f64)> {
-    if peaks.len() < 2 {
+    let points = extract_turning_points(peaks);
+    if points.len() < 2 {
         return Vec::new();
     }
 
-    // Find the index of the overall maximum
-    let max_idx = peaks
+    // Extremum with the largest |value| (most positive peak or most
+    // negative valley, whichever is larger in magnitude).
+    let max_idx = points
         .iter()
         .enumerate()
-        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(i, _)| i)
-        .unwrap_or(0);
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .map_or(0, |(i, _)| i);
 
-    // Rearrange: start from max, wrap around
-    let mut rearranged = Vec::with_capacity(peaks.len() + 1);
-    rearranged.extend_from_slice(&peaks[max_idx..]);
-    rearranged.extend_from_slice(&peaks[..max_idx]);
-    rearranged.push(peaks[max_idx]); // close the loop
+    // Rearrange: start from the extremum, wrap around, close the loop.
+    let mut rearranged = Vec::with_capacity(points.len() + 1);
+    rearranged.extend_from_slice(&points[max_idx..]);
+    rearranged.extend_from_slice(&points[..max_idx]);
+    rearranged.push(points[max_idx]);
 
-    rainflow_count(&rearranged)
+    // The join can leave points on a monotonic run (or repeat a value).
+    let rearranged = extract_turning_points(&rearranged);
+    rainflow_core(&rearranged, true)
 }
 
 /// Extract turning points (peaks and valleys) from a raw load history.
 ///
-/// Filters out intermediate points on monotonic segments, keeping only
-/// local extrema. The first and last points are always included.
+/// NaN samples are dropped, consecutive equal values (plateaus) are collapsed
+/// to one point, and intermediate points on monotonic segments are removed,
+/// keeping only local extrema. The first and last (non-NaN) points are always
+/// included.
 #[must_use]
 pub fn extract_turning_points(signal: &[f64]) -> Vec<f64> {
-    if signal.len() <= 2 {
-        return signal.to_vec();
+    // Fast path: when every increment is non-zero and finite, each window is
+    // independent (no loop-carried state), which pipelines well. A plateau or
+    // NaN anywhere sends the whole signal to the general single-pass version.
+    let n = signal.len();
+    if n < 3 || signal[0].is_nan() {
+        return turning_points_general(signal);
     }
-
-    let mut points = Vec::with_capacity(signal.len() / 2);
+    let mut points = Vec::with_capacity(n / 2 + 2);
     points.push(signal[0]);
-
-    for i in 1..signal.len() - 1 {
-        let prev = signal[i - 1];
-        let curr = signal[i];
-        let next = signal[i + 1];
-        if (curr - prev) * (next - curr) < 0.0 {
-            points.push(curr);
+    for w in signal.windows(3) {
+        let p = (w[1] - w[0]) * (w[2] - w[1]);
+        if p < 0.0 {
+            points.push(w[1]);
+        } else if p == 0.0 || p.is_nan() {
+            return turning_points_general(signal); // zero increment or NaN
         }
     }
+    points.push(signal[n - 1]);
+    points
+}
 
-    points.push(signal[signal.len() - 1]);
+/// Plateau- and NaN-aware turning-point extraction (single pass with
+/// loop-carried state). `step` is the last non-zero increment; a sign flip
+/// between consecutive increments marks `prev` as an extremum.
+fn turning_points_general(signal: &[f64]) -> Vec<f64> {
+    let Some(start) = signal.iter().position(|x| !x.is_nan()) else {
+        return Vec::new();
+    };
+    let mut points = Vec::with_capacity(signal.len() / 2 + 2);
+    let mut prev = signal[start];
+    points.push(prev);
+    let mut step = 0.0_f64;
+    for &x in &signal[start + 1..] {
+        let d = x - prev;
+        if d == 0.0 || d.is_nan() {
+            continue;
+        }
+        if d * step < 0.0 {
+            points.push(prev);
+        }
+        step = d;
+        prev = x;
+    }
+    if step != 0.0 {
+        points.push(prev);
+    }
     points
 }
 
@@ -383,8 +519,9 @@ pub fn extract_turning_points(signal: &[f64]) -> Vec<f64> {
 
 /// Interpolate cycles to failure from tabulated SN data.
 ///
-/// `sn_data`: slice of (stress_amplitude, cycles_to_failure) sorted by
-/// descending stress. Uses log-log linear interpolation between data points.
+/// `sn_data`: slice of (stress_amplitude, cycles_to_failure) sorted by stress
+/// (descending or ascending). Uses log-log linear interpolation between
+/// adjacent data points.
 ///
 /// Returns cycles to failure for the given stress amplitude, or `None`
 /// if outside the data range.
@@ -396,12 +533,13 @@ pub fn sn_interpolate(sn_data: &[(f64, f64)], stress_amplitude: f64) -> Option<f
 
     let log_s = stress_amplitude.ln();
 
-    // Find bracketing interval (data sorted descending by stress)
+    // Find bracketing interval (works for either sort order; the formula
+    // below is symmetric in the two endpoints).
     for window in sn_data.windows(2) {
         let (s_high, n_high) = window[0];
         let (s_low, n_low) = window[1];
 
-        if stress_amplitude <= s_high && stress_amplitude >= s_low {
+        if stress_amplitude <= s_high.max(s_low) && stress_amplitude >= s_high.min(s_low) {
             if s_high <= 0.0 || s_low <= 0.0 || n_high <= 0.0 || n_low <= 0.0 {
                 return None;
             }
@@ -450,8 +588,14 @@ pub fn neuber_product(kt: f64, nominal_stress: f64, youngs_modulus: f64) -> f64 
 /// Finds local stress σ satisfying:
 /// σ * (σ/E + (σ/K)^n) = Kt² * S² / E
 ///
-/// Uses [`hisab::num::newton_raphson`]. Returns (notch_stress, notch_strain),
-/// or `Err` if the solver fails to converge.
+/// Uses [`hisab::num::newton_raphson`]. Returns (notch_stress, notch_strain).
+/// `hardening_exp` is the exponent on σ/K, i.e. 1/n′ of the handbook cyclic
+/// curve (see [`crate::constitutive::ramberg_osgood_strain`]).
+///
+/// # Errors
+///
+/// - [`crate::DravyaError::InvalidParameter`] if E ≤ 0 or K ≤ 0.
+/// - [`crate::DravyaError::SolverNoConvergence`] if the solver fails.
 pub fn neuber_ramberg_osgood(
     kt: f64,
     nominal_stress: f64,
@@ -461,6 +605,20 @@ pub fn neuber_ramberg_osgood(
     tol: f64,
     max_iter: usize,
 ) -> crate::Result<(f64, f64)> {
+    if youngs_modulus.is_nan() || youngs_modulus <= 0.0 {
+        return Err(crate::DravyaError::InvalidParameter {
+            name: "youngs_modulus",
+            value: youngs_modulus,
+            reason: "must be positive",
+        });
+    }
+    if strength_coeff.is_nan() || strength_coeff <= 0.0 {
+        return Err(crate::DravyaError::InvalidParameter {
+            name: "strength_coeff",
+            value: strength_coeff,
+            reason: "must be positive",
+        });
+    }
     let target = neuber_product(kt, nominal_stress, youngs_modulus);
     if target.abs() < hisab::EPSILON_F64 {
         return Ok((0.0, 0.0));
@@ -577,9 +735,11 @@ mod tests {
     }
 
     #[test]
-    fn goodman_at_uts_returns_zero() {
+    fn goodman_at_uts_is_static_failure() {
+        // 1.2.1: static-failure region returns infinity (was 0.0, which chained
+        // into "infinite life" downstream).
         let sar = goodman_correction(100e6, 400e6, 400e6);
-        assert_eq!(sar, 0.0, "at UTS, should return 0 (static failure)");
+        assert_eq!(sar, f64::INFINITY, "at UTS, static failure");
     }
 
     #[test]
@@ -723,16 +883,17 @@ mod tests {
 
     #[test]
     fn rainflow_simple_cycle() {
-        // One full cycle: 0 -> 100 -> 0 -> 100 -> 0
+        // 0 -> 100 -> 0 -> 100 -> 0 as a one-off (non-repeating) history:
+        // ASTM E1049 counts every range here as a half cycle because each one
+        // contains the moving starting point — 4 half cycles = 2 cycles of 100.
         let peaks = vec![0.0, 100.0, 0.0, 100.0, 0.0];
         let cycles = rainflow_count(&peaks);
-        assert!(!cycles.is_empty(), "should extract cycles");
-        // Should find at least one full cycle with range=100
-        let full_cycles: Vec<_> = cycles.iter().filter(|c| c.2 >= 1.0).collect();
-        assert!(
-            !full_cycles.is_empty(),
-            "should have at least one full cycle"
-        );
+        let total: f64 = cycles
+            .iter()
+            .filter(|c| (c.0 - 100.0).abs() < 1e-12)
+            .map(|c| c.2)
+            .sum();
+        assert!((total - 2.0).abs() < 1e-12, "got {cycles:?}");
     }
 
     #[test]
@@ -841,5 +1002,141 @@ mod tests {
         let (sigma, _) = neuber_ramberg_osgood(3.0, 100e6, 200e9, 1000e6, 10.0, 1e-6, 50)
             .expect("should converge");
         assert!(sigma > 100e6, "notch stress should exceed nominal");
+    }
+
+    // --- 1.2.1 audit regressions ---
+
+    /// Sum counts per range, rounded to avoid float keys.
+    fn histogram(cycles: &[(f64, f64, f64)]) -> Vec<(i64, f64)> {
+        let mut h: Vec<(i64, f64)> = Vec::new();
+        for &(range, _, count) in cycles {
+            let key = range.round() as i64;
+            match h.iter_mut().find(|(k, _)| *k == key) {
+                Some(e) => e.1 += count,
+                None => h.push((key, count)),
+            }
+        }
+        h.sort_by_key(|e| e.0);
+        h
+    }
+
+    #[test]
+    fn rainflow_astm_e1049_fig6() {
+        // ASTM E1049-85 Fig. 6 example history and its published count.
+        let peaks = [-2.0, 1.0, -3.0, 5.0, -1.0, 3.0, -4.0, 4.0, -2.0];
+        let h = histogram(&rainflow_count(&peaks));
+        assert_eq!(h, vec![(3, 0.5), (4, 1.5), (6, 0.5), (8, 1.0), (9, 0.5)]);
+    }
+
+    #[test]
+    fn rainflow_periodic_rotates_and_refilters() {
+        let h = histogram(&rainflow_count_periodic(&[0.0, 100.0, -50.0, 80.0, -20.0]));
+        assert_eq!(h, vec![(100, 1.0), (150, 1.0)]);
+        // A closed period with a repeated endpoint: two full cycles of 100.
+        let h = histogram(&rainflow_count_periodic(&[0.0, 100.0, 0.0, 100.0, 0.0]));
+        assert_eq!(h, vec![(100, 2.0)]);
+        // Largest |extremum| is a valley.
+        let h = histogram(&rainflow_count_periodic(&[10.0, -200.0, 50.0, -20.0]));
+        assert_eq!(h, vec![(30, 1.0), (250, 1.0)]); // -200<->50 and -20<->10 (wraps)
+        // Periodic counting leaves no half cycles.
+        assert!(
+            rainflow_count_periodic(&[1.0, 7.0, -3.0, 4.0, -6.0, 2.0])
+                .iter()
+                .all(|c| c.2 == 1.0)
+        );
+    }
+
+    #[test]
+    fn turning_points_keep_plateau_extrema() {
+        assert_eq!(
+            extract_turning_points(&[0.0, 5.0, 5.0, 0.0]),
+            vec![0.0, 5.0, 0.0]
+        );
+        assert_eq!(
+            extract_turning_points(&[0.0, 5.0, 5.0, 5.0, 2.0, 2.0, 4.0]),
+            vec![0.0, 5.0, 2.0, 4.0]
+        );
+    }
+
+    #[test]
+    fn turning_points_drop_nan_only() {
+        assert_eq!(
+            extract_turning_points(&[0.0, 5.0, f64::NAN, 0.0, 3.0]),
+            vec![0.0, 5.0, 0.0, 3.0]
+        );
+        assert!(extract_turning_points(&[f64::NAN, f64::NAN]).is_empty());
+    }
+
+    #[test]
+    fn static_failure_chains_to_failure() {
+        // Mean stress above UTS: Goodman -> Basquin -> Miner must report failure.
+        let sar = goodman_correction(100e6, 450e6, 400e6);
+        assert_eq!(sar, f64::INFINITY);
+        let n = basquin_cycles(sar, 1000e6, -0.1);
+        assert_eq!(n, 0.0);
+        let d = miners_rule(&[(1.0, n)]);
+        assert!(
+            is_fatigue_failure(d),
+            "static overload must be a failure, D={d}"
+        );
+    }
+
+    #[test]
+    fn zero_amplitude_is_infinite_life() {
+        assert_eq!(basquin_cycles(0.0, 1000e6, -0.1), f64::INFINITY);
+        assert_eq!(basquin_cycles_reversals(0.0, 1000e6, -0.1), f64::INFINITY);
+        // Infinite life contributes no damage.
+        assert_eq!(miners_rule(&[(1e6, f64::INFINITY)]), 0.0);
+        assert_eq!(miners_rule(&[(0.0, 0.0)]), 0.0);
+    }
+
+    #[test]
+    fn compressive_mean_stress_no_credit_no_penalty() {
+        for f in [goodman_correction, gerber_correction, soderberg_correction] {
+            assert_eq!(f(100e6, -200e6, 400e6), 100e6);
+            assert_eq!(f(100e6, 0.0, 400e6), 100e6);
+        }
+        // Invalid strength with tensile mean is treated as failure, not NaN.
+        assert_eq!(goodman_correction(100e6, 50e6, 0.0), f64::INFINITY);
+        assert_eq!(gerber_correction(100e6, 50e6, -1.0), f64::INFINITY);
+    }
+
+    #[test]
+    fn sn_interpolate_ascending_data() {
+        let desc = vec![(300e6, 1e4), (200e6, 1e5), (100e6, 1e6)];
+        let asc: Vec<_> = desc.iter().rev().copied().collect();
+        for s in [120e6, 200e6, 250e6, 300e6] {
+            let a = sn_interpolate(&asc, s).unwrap();
+            let d = sn_interpolate(&desc, s).unwrap();
+            assert!((a - d).abs() / d < 1e-12, "s={s}: {a} vs {d}");
+        }
+    }
+
+    #[test]
+    fn marin_size_factor_shigley_eq_6_20() {
+        // 25 mm: 1.24 * 25^-0.107 = 0.879
+        assert!((marin_size_factor(0.025) - 1.24 * 25.0_f64.powf(-0.107)).abs() < 1e-12);
+        // 200 mm: 1.51 * 200^-0.157 = 0.657
+        let kb = marin_size_factor(0.2);
+        assert!((kb - 0.657).abs() < 1e-3, "got {kb}");
+        // Continuous at 51 mm (within 0.1%).
+        let lo = 1.24 * 51.0_f64.powf(-0.107);
+        let hi = 1.51 * 51.0_f64.powf(-0.157);
+        assert!((lo - hi).abs() / lo < 1e-3);
+        // Clamped beyond 254 mm, and never above 1.
+        assert_eq!(marin_size_factor(1.0), marin_size_factor(0.254));
+        assert_eq!(marin_size_factor(0.0076), 1.0);
+    }
+
+    #[test]
+    fn stress_ratio_zero_max() {
+        assert_eq!(stress_ratio(-100e6, 0.0), f64::NEG_INFINITY);
+        assert_eq!(stress_ratio(0.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn neuber_rejects_invalid_modulus() {
+        assert!(neuber_ramberg_osgood(2.0, 100e6, 0.0, 1000e6, 10.0, 1e-9, 50).is_err());
+        assert!(neuber_ramberg_osgood(2.0, 100e6, 200e9, 0.0, 10.0, 1e-9, 50).is_err());
     }
 }

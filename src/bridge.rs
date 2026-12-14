@@ -15,8 +15,9 @@
 
 /// Convert bone density (kg/m³) to estimated Young's modulus (Pa).
 ///
-/// Carter & Hayes (1977) power-law: E = 3790 × ρ³ (for cancellous bone)
-/// where ρ is apparent density in g/cm³. We convert from kg/m³.
+/// Carter & Hayes (1977) power-law: E = 3790 × ρ³ MPa (for cancellous bone)
+/// where ρ is **apparent** density in g/cm³, at a strain rate of 1/s
+/// (the full relation is E = 3790 ε̇^0.06 ρ³). We convert from kg/m³.
 #[must_use]
 #[inline]
 pub fn bone_density_to_youngs_modulus(density_kg_m3: f64) -> f64 {
@@ -27,18 +28,32 @@ pub fn bone_density_to_youngs_modulus(density_kg_m3: f64) -> f64 {
     3790.0e6 * density_g_cm3.powi(3) // Pa
 }
 
-/// Convert bone density (kg/m³) to estimated yield strength (Pa).
+/// Convert bone **apparent** density (kg/m³) to estimated compressive yield
+/// strength (Pa).
 ///
-/// Empirical: σ_y ≈ 137 × ρ^1.88 (MPa), ρ in g/cm³.
-/// Keller (1994) for trabecular bone compression.
+/// Keyak et al. (1998) ash-density relations (σ in MPa, ρ_ash in g/cm³):
+/// - ρ_ash < 0.317: σ = 137 ρ_ash^1.88
+/// - ρ_ash ≥ 0.317: σ = 114 ρ_ash^1.72
+///
+/// with ρ_ash = 0.6 ρ_app (Schileo et al. 2008). The two branches meet at
+/// 15.8 MPa. Cortical bone (1800 kg/m³) gives ≈130 MPa; trabecular bone
+/// (500 kg/m³) ≈ 14 MPa.
+///
+/// (Before 1.2.1 the first branch was applied to apparent density directly,
+/// roughly doubling the strength, e.g. 414 MPa for cortical bone.)
 #[must_use]
 #[inline]
 pub fn bone_density_to_yield_strength(density_kg_m3: f64) -> f64 {
-    if density_kg_m3 <= 0.0 {
+    if density_kg_m3.is_nan() || density_kg_m3 <= 0.0 {
         return 0.0;
     }
-    let density_g_cm3 = density_kg_m3 / 1000.0;
-    137.0e6 * density_g_cm3.powf(1.88) // Pa
+    let ash_g_cm3 = 0.6 * density_kg_m3 / 1000.0;
+    let mpa = if ash_g_cm3 < 0.317 {
+        137.0 * ash_g_cm3.powf(1.88)
+    } else {
+        114.0 * ash_g_cm3.powf(1.72)
+    };
+    mpa * 1e6 // Pa
 }
 
 /// Convert muscle force (N) and tendon cross-section area (m²)
@@ -128,9 +143,14 @@ pub fn temperature_to_thermal_strain(delta_t_k: f64, expansion_coeff_per_k: f64)
     expansion_coeff_per_k * delta_t_k
 }
 
-/// Convert thermal gradient (K/m) to thermal stress (Pa) for a constrained body.
+/// Convert thermal gradient (K/m) to a thermal stress scale (Pa) for a
+/// constrained body.
 ///
-/// σ = E × α × ΔT
+/// Returns E × α × G × L, i.e. E·α·ΔT with ΔT = G·L, as a **magnitude**
+/// (positive for a positive gradient) and an **upper bound**: a bar held
+/// between rigid walls whose temperature rises linearly by G·L along its
+/// length has a mean ΔT of G·L/2 and carries a compressive stress of
+/// −E·α·G·L/2. For signed constrained stresses use the `thermal` module.
 #[must_use]
 #[inline]
 pub fn thermal_gradient_to_stress(
@@ -146,17 +166,28 @@ pub fn thermal_gradient_to_stress(
 
 /// Convert electric field strength (V/m) to piezoelectric stress (Pa).
 ///
-/// σ = e × E, where e is the piezoelectric stress constant (C/m²).
+/// Returns e × E, where e is the piezoelectric stress constant (C/m²).
 /// Typical PZT: e ≈ 5–25 C/m².
+///
+/// Sign convention: this is the actuation stress magnitude e·E. By the IEEE
+/// 176 constitutive law T = c^E·S − eᵀ·E, a fully clamped element (S = 0)
+/// carries T = −e·E; negate the result for that blocked stress.
 #[must_use]
 #[inline]
 pub fn e_field_to_piezo_stress(e_field_v_m: f64, piezo_coeff_c_m2: f64) -> f64 {
     e_field_v_m * piezo_coeff_c_m2
 }
 
-/// Convert magnetic flux density (T) to magnetostrictive strain.
+/// Convert magnetic flux density (T) to magnetostrictive strain along the
+/// field.
 ///
-/// ε = (3/2) × λ_s × (B/B_sat)² for cubic symmetry.
+/// ε = λ_s × (B/B_sat)², with |B/B_sat| clamped to 1.
+///
+/// λ_s is the saturation magnetostriction measured from the demagnetized
+/// (randomly oriented) state, so the strain reaches exactly λ_s at
+/// saturation and stays there for stronger fields. B/B_sat approximates
+/// M/M_s. (Before 1.2.1 a 3/2 factor gave 1.5 λ_s at saturation; that factor
+/// applies only to a perpendicular-domain reference state.)
 #[must_use]
 #[inline]
 pub fn magnetic_to_magnetostrictive_strain(
@@ -164,28 +195,50 @@ pub fn magnetic_to_magnetostrictive_strain(
     saturation_magnetostriction: f64,
     saturation_flux_t: f64,
 ) -> f64 {
-    if saturation_flux_t <= 0.0 {
+    if saturation_flux_t.is_nan() || saturation_flux_t <= 0.0 {
         return 0.0;
     }
-    let ratio = flux_density_t / saturation_flux_t;
-    1.5 * saturation_magnetostriction * ratio * ratio
+    let ratio = (flux_density_t / saturation_flux_t).clamp(-1.0, 1.0);
+    saturation_magnetostriction * ratio * ratio
 }
 
 // ── Khanij bridges (geology) ──────────────────────────────────────────────
 
 /// Convert mineral composition to bulk material density (kg/m³).
 ///
-/// Weighted average: ρ = Σ(f_i × ρ_i) where f_i is volume fraction.
+/// Weighted average: ρ = Σ(f_i × ρ_i) / Σ f_i where f_i is volume fraction
+/// (fractions are normalized, so they need not sum to 1).
+///
+/// Returns 0.0 (with a `tracing` warning) if the slices differ in length, any
+/// fraction is negative or not finite, any density is not finite, or the
+/// fractions sum to zero.
 #[must_use]
 pub fn mineral_fractions_to_density(fractions: &[f64], densities_kg_m3: &[f64]) -> f64 {
-    let n = fractions.len().min(densities_kg_m3.len());
+    if fractions.len() != densities_kg_m3.len() {
+        tracing::warn!(
+            "mineral_fractions_to_density: {} fractions vs {} densities, returning 0.0",
+            fractions.len(),
+            densities_kg_m3.len()
+        );
+        return 0.0;
+    }
     let mut sum = 0.0;
     let mut frac_sum = 0.0;
-    for i in 0..n {
-        sum += fractions[i] * densities_kg_m3[i];
-        frac_sum += fractions[i];
+    for (&f, &rho) in fractions.iter().zip(densities_kg_m3) {
+        if !f.is_finite() || f < 0.0 || !rho.is_finite() {
+            tracing::warn!(
+                "mineral_fractions_to_density: invalid entry ({f}, {rho}), returning 0.0"
+            );
+            return 0.0;
+        }
+        sum += f * rho;
+        frac_sum += f;
     }
-    if frac_sum > 0.0 { sum / frac_sum } else { 0.0 }
+    if frac_sum > hisab::EPSILON_F64 {
+        sum / frac_sum
+    } else {
+        0.0
+    }
 }
 
 /// Convert grain size (mm) to estimated fracture toughness scaling factor.
@@ -221,9 +274,13 @@ mod tests {
 
     #[test]
     fn bone_yield_cortical() {
-        // Cortical bone: ~1800 kg/m³ → σ_y ≈ 100-500 MPa (Keller power-law)
+        // Cortical bone: 1800 kg/m³ → ρ_ash = 1.08 → 114 * 1.08^1.72 ≈ 130 MPa
         let sy = bone_density_to_yield_strength(1800.0);
-        assert!(sy > 50e6 && sy < 500e6, "cortical bone σ_y = {sy} Pa");
+        assert!(
+            (sy - 114e6 * 1.08_f64.powf(1.72)).abs() < 1.0,
+            "cortical σ_y = {sy}"
+        );
+        assert!(sy > 100e6 && sy < 200e6, "cortical bone σ_y = {sy} Pa");
     }
 
     #[test]
@@ -303,9 +360,10 @@ mod tests {
 
     #[test]
     fn magnetostriction_iron() {
-        let e = magnetic_to_magnetostrictive_strain(1.0, 35e-6, 2.15);
-        let expected = 1.5 * 35e-6 * (1.0 / 2.15_f64).powi(2);
-        assert!((e - expected).abs() < 1e-10);
+        // Polycrystalline iron: λ_s ≈ -7e-6 (contracts along the field).
+        let e = magnetic_to_magnetostrictive_strain(1.0, -7e-6, 2.15);
+        let expected = -7e-6 * (1.0 / 2.15_f64).powi(2);
+        assert!((e - expected).abs() < 1e-15);
     }
 
     #[test]
@@ -343,5 +401,49 @@ mod tests {
     #[test]
     fn grain_size_zero() {
         assert_eq!(grain_size_to_toughness_scale(0.0), 0.0);
+    }
+
+    // ── 1.2.1 audit regressions ───────────────────────────────────────
+
+    #[test]
+    fn bone_yield_keyak_branches_continuous() {
+        // Branch switch at ρ_ash = 0.317 → ρ_app = 528.33 kg/m³, σ ≈ 15.8 MPa.
+        let rho_switch = 0.317 / 0.6 * 1000.0;
+        let below = bone_density_to_yield_strength(rho_switch * (1.0 - 1e-9));
+        let above = bone_density_to_yield_strength(rho_switch * (1.0 + 1e-9));
+        assert!((below - above).abs() / above < 1e-3, "{below} vs {above}");
+        assert!((above - 15.8e6).abs() < 0.1e6);
+        // Trabecular 500 kg/m³ ≈ 14 MPa
+        let sy = bone_density_to_yield_strength(500.0);
+        assert!((sy - 137e6 * 0.3_f64.powf(1.88)).abs() < 1.0, "got {sy}");
+    }
+
+    #[test]
+    fn magnetostriction_saturates_at_lambda_s() {
+        let ls = 35e-6;
+        assert!((magnetic_to_magnetostrictive_strain(2.15, ls, 2.15) - ls).abs() < 1e-18);
+        assert!((magnetic_to_magnetostrictive_strain(4.3, ls, 2.15) - ls).abs() < 1e-18);
+        assert!((magnetic_to_magnetostrictive_strain(-4.3, ls, 2.15) - ls).abs() < 1e-18);
+    }
+
+    #[test]
+    fn mineral_density_rejects_bad_input() {
+        // Length mismatch used to silently drop 40% of the mix.
+        assert_eq!(mineral_fractions_to_density(&[0.6, 0.4], &[2650.0]), 0.0);
+        assert_eq!(
+            mineral_fractions_to_density(&[1.5, -0.5], &[2650.0, 2600.0]),
+            0.0
+        );
+        assert_eq!(
+            mineral_fractions_to_density(&[0.5, f64::NAN], &[2650.0, 2600.0]),
+            0.0
+        );
+        assert_eq!(
+            mineral_fractions_to_density(&[0.0, 0.0], &[2650.0, 2600.0]),
+            0.0
+        );
+        // Unnormalized fractions are fine.
+        let rho = mineral_fractions_to_density(&[3.0, 2.0], &[2650.0, 2600.0]);
+        assert!((rho - 2630.0).abs() < 1e-9);
     }
 }

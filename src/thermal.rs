@@ -14,7 +14,10 @@ use crate::stress::StressTensor;
 ///
 /// Maps shared properties (density) and uses the material name.
 /// Thermal conductivity and specific heat are not stored in dravya's
-/// `Material`, so they must be provided separately.
+/// `Material`, so they must be provided separately (both must be positive for
+/// ushma's diffusivity to be finite). `melting_point` and `boiling_point` are
+/// set to 0.0, ushma's "not applicable" value; set them on the result if a
+/// phase-change analysis needs them.
 #[must_use]
 pub fn to_thermal_material(
     material: &Material,
@@ -41,25 +44,70 @@ pub fn thermal_strain_tensor(material: &Material, delta_t: f64) -> StrainTensor 
     StrainTensor::new(e, e, e, 0.0, 0.0, 0.0)
 }
 
-/// Thermal stress tensor for a fully constrained body.
+/// Thermal stress tensor for a fully (triaxially) constrained body.
 ///
 /// When all deformation is prevented (ε_total = 0), the thermal stress is:
-/// σ = -\[C\] * ε_thermal
+/// σ = -\[C\] * ε_thermal = −E·α·ΔT / (1 − 2ν) on every normal component.
 ///
-/// Uses the isotropic stiffness matrix to compute the full 3D thermal stress.
+/// This state is purely **hydrostatic**, so its von Mises stress is zero:
+/// a triaxially constrained isotropic body never yields under J2 plasticity.
+/// Yield checks in this module therefore use
+/// [`ThermalConstraint::Biaxial`]; see [`constrained_thermal_stress_with`].
+///
+/// For ν → 0.5 the stress diverges; ±∞ is returned (0 if α·ΔT = 0).
 #[must_use]
 pub fn constrained_thermal_stress(material: &Material, delta_t: f64) -> StressTensor {
-    // For isotropic material under uniform thermal strain:
-    // σ_ii = -(λ + 2μ)*α*ΔT - λ*α*ΔT - λ*α*ΔT = -(3λ + 2μ)*α*ΔT
-    // Which equals -E*α*ΔT / (1 - 2v) for each normal component
+    constrained_thermal_stress_with(material, delta_t, ThermalConstraint::Triaxial)
+}
+
+/// How a body is restrained against thermal expansion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ThermalConstraint {
+    /// Bar restrained along x only: σxx = −E·α·ΔT, σ_vm = |σxx|.
+    Uniaxial,
+    /// Thin plate or free surface restrained in its plane (the classic
+    /// thermal-shock case): σxx = σyy = −E·α·ΔT / (1 − ν), σzz = 0,
+    /// σ_vm = |σxx|.
+    #[default]
+    Biaxial,
+    /// Body restrained in all directions: σxx = σyy = σzz = −E·α·ΔT / (1 − 2ν).
+    /// Hydrostatic, so σ_vm = 0.
+    Triaxial,
+}
+
+/// Thermal stress tensor for a uniform temperature change under the given
+/// [`ThermalConstraint`]. Tension is positive, so heating gives compression.
+#[must_use]
+pub fn constrained_thermal_stress_with(
+    material: &Material,
+    delta_t: f64,
+    constraint: ThermalConstraint,
+) -> StressTensor {
+    let e_alpha_dt = material.youngs_modulus * material.thermal_expansion * delta_t;
     let v = material.poisson_ratio;
-    let denom = 1.0 - 2.0 * v;
-    let sigma = if denom.abs() < hisab::EPSILON_F64 {
-        0.0
-    } else {
-        -material.youngs_modulus * material.thermal_expansion * delta_t / denom
+    let divide = |denom: f64| {
+        if denom.abs() < hisab::EPSILON_F64 {
+            if e_alpha_dt == 0.0 {
+                0.0
+            } else {
+                -e_alpha_dt.signum() * f64::INFINITY
+            }
+        } else {
+            -e_alpha_dt / denom
+        }
     };
-    StressTensor::new(sigma, sigma, sigma, 0.0, 0.0, 0.0)
+    match constraint {
+        ThermalConstraint::Uniaxial => StressTensor::uniaxial(-e_alpha_dt),
+        ThermalConstraint::Biaxial => {
+            let sigma = divide(1.0 - v);
+            StressTensor::new(sigma, sigma, 0.0, 0.0, 0.0, 0.0)
+        }
+        ThermalConstraint::Triaxial => {
+            let sigma = divide(1.0 - 2.0 * v);
+            StressTensor::new(sigma, sigma, sigma, 0.0, 0.0, 0.0)
+        }
+    }
 }
 
 /// Mechanical strain from total strain minus thermal strain.
@@ -119,36 +167,56 @@ pub fn stress_from_thermal_grid_2d(
 
 /// Check if thermal stress exceeds yield at any node in a 1D grid.
 ///
-/// Returns the index of the first node that yields, or `None` if safe.
+/// Uses the von Mises stress of the [`ThermalConstraint::Biaxial`] model
+/// (constrained plate / surface). Returns the index of the first node that
+/// yields, or `None` if safe.
 #[must_use]
 pub fn find_thermal_yield_1d(
     material: &Material,
     grid: &ushma::numerical::ThermalGrid1D,
     reference_temp: f64,
 ) -> Option<usize> {
-    for (i, &t) in grid.nodes.iter().enumerate() {
-        let stress = constrained_thermal_stress(material, t - reference_temp);
-        if stress.von_mises() >= material.yield_strength {
-            return Some(i);
-        }
-    }
-    None
+    grid.nodes.iter().position(|&t| {
+        constrained_thermal_stress_with(material, t - reference_temp, ThermalConstraint::Biaxial)
+            .von_mises()
+            >= material.yield_strength
+    })
 }
 
-/// Maximum temperature change before yielding under full constraint.
+/// Maximum temperature change (magnitude) before von Mises yield under the
+/// default [`ThermalConstraint::Biaxial`] model:
 ///
-/// ΔT_max = σ_y * (1 - 2v) / (E * α)
+/// ΔT_max = σ_y (1 − ν) / (E |α|)
+///
+/// (Before 1.2.1 this returned σ_y (1 − 2ν) / (E α), a hydrostatic-pressure
+/// limit that is not a yield criterion and went negative for α < 0.)
 ///
 /// Returns `f64::INFINITY` if thermal expansion is zero.
 #[must_use]
 #[inline]
 pub fn max_thermal_delta_t(material: &Material) -> f64 {
-    let denom = material.youngs_modulus * material.thermal_expansion;
-    if denom.abs() < hisab::EPSILON_F64 {
+    max_thermal_delta_t_with(material, ThermalConstraint::Biaxial)
+}
+
+/// Maximum temperature change (magnitude) before von Mises yield under the
+/// given [`ThermalConstraint`]:
+///
+/// - Uniaxial: σ_y / (E |α|)
+/// - Biaxial: σ_y (1 − ν) / (E |α|)
+/// - Triaxial: `f64::INFINITY` (hydrostatic stress never reaches J2 yield)
+#[must_use]
+pub fn max_thermal_delta_t_with(material: &Material, constraint: ThermalConstraint) -> f64 {
+    let denom = (material.youngs_modulus * material.thermal_expansion).abs();
+    if denom < hisab::EPSILON_F64 {
         return f64::INFINITY;
     }
-    let v = material.poisson_ratio;
-    material.yield_strength * (1.0 - 2.0 * v) / denom
+    match constraint {
+        ThermalConstraint::Uniaxial => material.yield_strength / denom,
+        ThermalConstraint::Biaxial => {
+            material.yield_strength * (1.0 - material.poisson_ratio) / denom
+        }
+        ThermalConstraint::Triaxial => f64::INFINITY,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -160,8 +228,12 @@ pub fn max_thermal_delta_t(material: &Material) -> f64 {
 pub struct ThermalStepResult {
     /// Temperature at each node (K).
     pub temperatures: Vec<f64>,
-    /// Von Mises stress at each node (Pa).
+    /// Von Mises stress at each node (Pa), biaxial constraint model.
     pub von_mises: Vec<f64>,
+    /// Signed equivalent stress at each node (Pa): the in-plane biaxial
+    /// stress σxx = σyy (negative = compression). Unlike `von_mises` it keeps
+    /// the sign, so heating/cooling reversals survive rainflow counting.
+    pub signed_stress: Vec<f64>,
     /// Whether any node has yielded.
     pub any_yielded: bool,
     /// Index of first yielded node, if any.
@@ -172,10 +244,13 @@ pub struct ThermalStepResult {
 
 /// Run a transient 1D thermal-mechanical simulation.
 ///
-/// Steps the thermal grid through time using Crank-Nicolson, computing
-/// the constrained thermal stress at each node after each step.
+/// Steps the thermal grid through time using Crank-Nicolson, computing the
+/// [`ThermalConstraint::Biaxial`] thermal stress at each node after each step.
 ///
-/// Returns the stress history at every `record_interval` steps.
+/// Returns the stress history at every `record_interval` steps (and the last
+/// step). If `dt` is not positive and finite, or ushma rejects a step (ushma
+/// 1.4 validates the grid and time step), the run stops with a `tracing`
+/// warning and the history recorded so far is returned.
 pub fn transient_thermal_stress_1d(
     material: &Material,
     grid: &mut ushma::numerical::ThermalGrid1D,
@@ -184,33 +259,45 @@ pub fn transient_thermal_stress_1d(
     n_steps: usize,
     record_interval: usize,
 ) -> Vec<ThermalStepResult> {
+    if !dt.is_finite() || dt <= 0.0 {
+        tracing::warn!("transient_thermal_stress_1d: invalid dt={dt}, no steps taken");
+        return Vec::new();
+    }
     let interval = record_interval.max(1);
     let mut history = Vec::with_capacity(n_steps / interval + 1);
     let mut time = 0.0;
 
     for step in 0..n_steps {
-        let _ = grid.step_crank_nicolson(dt);
+        if let Err(e) = grid.step_crank_nicolson(dt) {
+            tracing::warn!("transient_thermal_stress_1d: step {step} failed ({e}), stopping");
+            break;
+        }
         time += dt;
 
         if (step + 1) % interval == 0 || step == n_steps - 1 {
             let mut von_mises = Vec::with_capacity(grid.nodes.len());
-            let mut any_yielded = false;
+            let mut signed_stress = Vec::with_capacity(grid.nodes.len());
             let mut first_yield = None;
 
             for (i, &t) in grid.nodes.iter().enumerate() {
-                let stress = constrained_thermal_stress(material, t - reference_temp);
+                let stress = constrained_thermal_stress_with(
+                    material,
+                    t - reference_temp,
+                    ThermalConstraint::Biaxial,
+                );
                 let vm = stress.von_mises();
                 if vm >= material.yield_strength && first_yield.is_none() {
-                    any_yielded = true;
                     first_yield = Some(i);
                 }
                 von_mises.push(vm);
+                signed_stress.push(stress.components[0]);
             }
 
             history.push(ThermalStepResult {
                 temperatures: grid.nodes.clone(),
                 von_mises,
-                any_yielded,
+                signed_stress,
+                any_yielded: first_yield.is_some(),
                 first_yield_node: first_yield,
                 time,
             });
@@ -234,11 +321,14 @@ pub fn node_stress_history(results: &[ThermalStepResult], node_index: usize) -> 
 
 /// Compute thermal fatigue damage at a node from transient results.
 ///
-/// Extracts the stress history at the given node, runs rainflow counting,
-/// and accumulates Miner's rule damage using Basquin's law.
+/// Extracts the **signed** stress history at the given node
+/// ([`ThermalStepResult::signed_stress`]), runs rainflow counting, and
+/// accumulates Miner's rule damage using Basquin's law. Using the signed
+/// stress means a heat/cool cycle that crosses the reference temperature
+/// counts its full range (von Mises would fold it onto itself).
 ///
 /// `fatigue_strength_coeff` and `fatigue_exponent` are the cycle-based
-/// Basquin parameters.
+/// Basquin parameters. Mean stress is not corrected.
 ///
 /// Returns cumulative damage (>= 1.0 means fatigue failure predicted).
 #[must_use]
@@ -248,19 +338,23 @@ pub fn thermal_fatigue_damage(
     fatigue_strength_coeff: f64,
     fatigue_exponent: f64,
 ) -> f64 {
-    let history = node_stress_history(results, node_index);
+    let history: Vec<f64> = results
+        .iter()
+        .filter_map(|r| r.signed_stress.get(node_index).copied())
+        .collect();
     let turning = crate::fatigue::extract_turning_points(&history);
-    let cycles = crate::fatigue::rainflow_count(&turning);
-
-    cycles
+    let blocks: Vec<(f64, f64)> = crate::fatigue::rainflow_count(&turning)
         .iter()
         .map(|&(range, _mean, count)| {
-            let amplitude = range / 2.0;
-            let n_f =
-                crate::fatigue::basquin_cycles(amplitude, fatigue_strength_coeff, fatigue_exponent);
-            if n_f > 0.0 { count / n_f } else { 0.0 }
+            let n_f = crate::fatigue::basquin_cycles(
+                range / 2.0,
+                fatigue_strength_coeff,
+                fatigue_exponent,
+            );
+            (count, n_f)
         })
-        .sum()
+        .collect();
+    crate::fatigue::miners_rule(&blocks)
 }
 
 /// Find the time at which yield first occurs in a transient simulation.
@@ -375,10 +469,10 @@ mod tests {
     fn max_thermal_delta_t_steel() {
         let steel = Material::steel();
         let dt_max = max_thermal_delta_t(&steel);
-        // ΔT_max = 250e6 * 0.4 / (200e9 * 12e-6) = 100e6 / 2.4e6 = 41.67 K
+        // Biaxial: ΔT_max = 250e6 * 0.7 / (200e9 * 12e-6) = 72.92 K
         assert!(
-            (dt_max - 41.67).abs() < 0.1,
-            "max ΔT for steel should be ~41.7 K, got {dt_max}"
+            (dt_max - 72.92).abs() < 0.01,
+            "max ΔT for steel should be ~72.9 K, got {dt_max}"
         );
     }
 
@@ -395,8 +489,8 @@ mod tests {
         let grid = ushma::numerical::ThermalGrid1D::new(
             5,
             0.1,
-            steel.thermal_expansion,
-            350.0, // 350 K initial
+            1.2e-5, // thermal diffusivity (m²/s), not the CTE
+            350.0,  // 350 K initial
             ushma::numerical::BoundaryCondition::Fixed(350.0),
             ushma::numerical::BoundaryCondition::Fixed(350.0),
         )
@@ -415,8 +509,8 @@ mod tests {
         let grid = ushma::numerical::ThermalGrid1D::new(
             5,
             0.1,
-            steel.thermal_expansion,
-            300.0, // small ΔT from ref
+            1.2e-5, // thermal diffusivity (m²/s), not the CTE
+            300.0,  // small ΔT from ref
             ushma::numerical::BoundaryCondition::Fixed(300.0),
             ushma::numerical::BoundaryCondition::Fixed(300.0),
         )
@@ -516,6 +610,7 @@ mod tests {
             ThermalStepResult {
                 temperatures: vec![300.0, 350.0, 400.0],
                 von_mises: vec![10e6, 50e6, 100e6],
+                signed_stress: vec![-10e6, -50e6, -100e6],
                 any_yielded: false,
                 first_yield_node: None,
                 time: 1.0,
@@ -523,6 +618,7 @@ mod tests {
             ThermalStepResult {
                 temperatures: vec![310.0, 360.0, 410.0],
                 von_mises: vec![20e6, 80e6, 150e6],
+                signed_stress: vec![-20e6, -80e6, -150e6],
                 any_yielded: false,
                 first_yield_node: None,
                 time: 2.0,
@@ -565,5 +661,146 @@ mod tests {
         assert!(stresses.is_ok());
         let stresses = stresses.unwrap();
         assert_eq!(stresses.len(), 3, "should have stress for each node");
+    }
+
+    // --- 1.2.1 audit regressions ---
+
+    #[test]
+    fn triaxial_constraint_is_hydrostatic_biaxial_is_not() {
+        let steel = Material::steel();
+        let tri = constrained_thermal_stress(&steel, 1000.0);
+        assert!(tri.von_mises() < 1e-3, "triaxial is hydrostatic");
+        let bi = constrained_thermal_stress_with(&steel, 100.0, ThermalConstraint::Biaxial);
+        // -E α ΔT / (1 - ν) = -200e9 * 12e-6 * 100 / 0.7 = -342.857 MPa
+        assert!((bi.components[0] + 342.857_142_9e6).abs() < 1e2);
+        assert_eq!(bi.components[0], bi.components[1]);
+        assert_eq!(bi.components[2], 0.0);
+        assert!((bi.von_mises() - bi.components[0].abs()).abs() < 1e-3);
+        let uni = constrained_thermal_stress_with(&steel, 100.0, ThermalConstraint::Uniaxial);
+        assert!((uni.components[0] + 240e6).abs() < 1e-3);
+        assert_eq!(ThermalConstraint::default(), ThermalConstraint::Biaxial);
+    }
+
+    #[test]
+    fn find_thermal_yield_fires_above_limit() {
+        let steel = Material::steel();
+        let limit = max_thermal_delta_t(&steel);
+        let make = |t: f64| {
+            ushma::numerical::ThermalGrid1D::new(
+                5,
+                0.1,
+                1.2e-5,
+                t,
+                ushma::numerical::BoundaryCondition::Fixed(t),
+                ushma::numerical::BoundaryCondition::Fixed(t),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            find_thermal_yield_1d(&steel, &make(293.0 + limit * 1.01), 293.0),
+            Some(0)
+        );
+        assert_eq!(
+            find_thermal_yield_1d(&steel, &make(293.0 + limit * 0.99), 293.0),
+            None
+        );
+        // Cooling yields too.
+        assert_eq!(
+            find_thermal_yield_1d(&steel, &make(293.0 - limit * 1.01), 293.0),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn max_thermal_delta_t_variants() {
+        let steel = Material::steel();
+        let uni = max_thermal_delta_t_with(&steel, ThermalConstraint::Uniaxial);
+        assert!((uni - 250e6 / 2.4e6).abs() < 1e-9);
+        assert_eq!(
+            max_thermal_delta_t_with(&steel, ThermalConstraint::Triaxial),
+            f64::INFINITY
+        );
+        // Negative CTE gives the same positive magnitude.
+        let mut neg = Material::steel();
+        neg.thermal_expansion = -12e-6;
+        assert!((max_thermal_delta_t(&neg) - max_thermal_delta_t(&steel)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn incompressible_triaxial_diverges() {
+        let mut m = Material::steel();
+        m.poisson_ratio = 0.5;
+        assert_eq!(
+            constrained_thermal_stress(&m, 10.0).components[0],
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            constrained_thermal_stress(&m, -10.0).components[0],
+            f64::INFINITY
+        );
+        assert_eq!(constrained_thermal_stress(&m, 0.0).components[0], 0.0);
+    }
+
+    #[test]
+    fn transient_yield_detected_under_thermal_shock() {
+        // Hot plate (600 K) relative to a 293 K stress-free state: ΔT >> 73 K.
+        let steel = Material::steel();
+        let mut grid = ushma::numerical::ThermalGrid1D::new(
+            5,
+            0.01,
+            1.2e-5,
+            600.0,
+            ushma::numerical::BoundaryCondition::Fixed(600.0),
+            ushma::numerical::BoundaryCondition::Fixed(600.0),
+        )
+        .unwrap();
+        let history = transient_thermal_stress_1d(&steel, &mut grid, 293.0, 0.01, 10, 5);
+        assert!(history[0].any_yielded);
+        assert_eq!(history[0].first_yield_node, Some(0));
+        assert!(time_to_yield(&history).is_some());
+        assert!(peak_thermal_stress(&history) > steel.yield_strength);
+        assert!(history[0].signed_stress.iter().all(|&s| s < 0.0));
+    }
+
+    #[test]
+    fn transient_invalid_dt_returns_empty() {
+        let steel = Material::steel();
+        let mut grid = ushma::numerical::ThermalGrid1D::new(
+            5,
+            0.01,
+            1.2e-5,
+            400.0,
+            ushma::numerical::BoundaryCondition::Fixed(400.0),
+            ushma::numerical::BoundaryCondition::Fixed(400.0),
+        )
+        .unwrap();
+        let before = grid.nodes.clone();
+        assert!(transient_thermal_stress_1d(&steel, &mut grid, 293.0, -1.0, 3, 1).is_empty());
+        assert!(transient_thermal_stress_1d(&steel, &mut grid, 293.0, f64::NAN, 3, 1).is_empty());
+        assert_eq!(grid.nodes, before);
+    }
+
+    #[test]
+    fn thermal_fatigue_counts_reversals_through_reference() {
+        // ±50 K around the reference: von Mises is constant, signed stress reverses.
+        let steel = Material::steel();
+        let step = |dt: f64, time: f64| {
+            let s = constrained_thermal_stress_with(&steel, dt, ThermalConstraint::Biaxial);
+            ThermalStepResult {
+                temperatures: vec![293.0 + dt],
+                von_mises: vec![s.von_mises()],
+                signed_stress: vec![s.components[0]],
+                any_yielded: false,
+                first_yield_node: None,
+                time,
+            }
+        };
+        let results: Vec<_> = (0..20)
+            .map(|k| step(if k % 2 == 0 { 50.0 } else { -50.0 }, k as f64))
+            .collect();
+        let damage = thermal_fatigue_damage(&results, 0, 1000e6, -0.1);
+        assert!(damage > 0.0, "reversals must cause damage, got {damage}");
+        let vm_hist = node_stress_history(&results, 0);
+        assert!(vm_hist.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-6));
     }
 }

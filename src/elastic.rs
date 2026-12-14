@@ -67,6 +67,7 @@ pub fn youngs_from_shear(shear_mod: f64, poisson_ratio: f64) -> f64 {
 pub fn youngs_from_bulk_shear(bulk_mod: f64, shear_mod: f64) -> f64 {
     let denom = 3.0 * bulk_mod + shear_mod;
     if denom.abs() < hisab::EPSILON_F64 {
+        tracing::warn!("youngs_from_bulk_shear: degenerate 3K+G={denom}, returning 0.0");
         return 0.0;
     }
     9.0 * bulk_mod * shear_mod / denom
@@ -78,28 +79,39 @@ pub fn youngs_from_bulk_shear(bulk_mod: f64, shear_mod: f64) -> f64 {
 pub fn poisson_from_bulk_shear(bulk_mod: f64, shear_mod: f64) -> f64 {
     let denom = 2.0 * (3.0 * bulk_mod + shear_mod);
     if denom.abs() < hisab::EPSILON_F64 {
+        tracing::warn!("poisson_from_bulk_shear: degenerate 3K+G, returning 0.0");
         return 0.0;
     }
     (3.0 * bulk_mod - 2.0 * shear_mod) / denom
 }
 
 /// Plane stress reduced modulus: E* = E / (1 - v^2)
+///
+/// This is also the effective modulus E' used for **plane strain** in fracture
+/// mechanics (K² = G·E') and in Hertzian contact; the name refers to the
+/// plane-stress stiffness coefficient Q11.
 #[must_use]
 #[inline]
 pub fn plane_stress_modulus(youngs_modulus: f64, poisson_ratio: f64) -> f64 {
     let denom = 1.0 - poisson_ratio * poisson_ratio;
     if denom.abs() < hisab::EPSILON_F64 {
+        tracing::warn!("plane_stress_modulus: degenerate v={poisson_ratio}, returning 0.0");
         return 0.0;
     }
     youngs_modulus / denom
 }
 
 /// Plane strain reduced modulus: E* = E(1 - v) / ((1 + v)(1 - 2v))
+///
+/// This is the plane-strain stiffness coefficient C11 (= constrained / P-wave
+/// modulus), **not** the fracture-mechanics plane-strain modulus
+/// E' = E / (1 - v²) — use [`plane_stress_modulus`] for that.
 #[must_use]
 #[inline]
 pub fn plane_strain_modulus(youngs_modulus: f64, poisson_ratio: f64) -> f64 {
     let denom = (1.0 + poisson_ratio) * (1.0 - 2.0 * poisson_ratio);
     if denom.abs() < hisab::EPSILON_F64 {
+        tracing::warn!("plane_strain_modulus: degenerate v={poisson_ratio}, returning 0.0");
         return 0.0;
     }
     youngs_modulus * (1.0 - poisson_ratio) / denom
@@ -119,6 +131,7 @@ pub fn p_wave_modulus(youngs_modulus: f64, poisson_ratio: f64) -> f64 {
 #[inline]
 pub fn poisson_from_youngs_shear(youngs_modulus: f64, shear_mod: f64) -> f64 {
     if shear_mod.abs() < hisab::EPSILON_F64 {
+        tracing::warn!("poisson_from_youngs_shear: zero shear modulus, returning 0.0");
         return 0.0;
     }
     youngs_modulus / (2.0 * shear_mod) - 1.0
