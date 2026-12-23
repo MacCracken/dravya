@@ -4,8 +4,7 @@
 
 ## Version
 
-`VERSION` says 1.2.1, the number of the Rust crate that was ported. The port is complete and **unreleased**: the maintainer
-chooses its number. It changes results, names and arguments, so by SemVer it is a major version.
+**2.0.0**: the port of the Rust crate 1.2.1 to Cyrius. It is a major version because names, arguments and results changed.
 
 ## Toolchain and dependencies
 

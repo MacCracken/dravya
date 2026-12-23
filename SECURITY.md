@@ -3,10 +3,9 @@
 ## Supported Versions
 | Version | Supported |
 |---------|-----------|
+| 2.0.x   | Yes       |
 | 1.2.x (Rust) | Yes |
 | < 1.2   | No        |
-
-The Cyrius port is not released yet.
 
 ## Scope
 dravya computes. It opens no file and no connection; with `-D DRAVYA_LOGGING` it reads one environment variable, `DRAVYA_LOG`.

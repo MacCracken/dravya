@@ -8,7 +8,7 @@ for every function, and the results are the same bits on x86_64, aarch64 and Win
 ([ADR 002](docs/adr/002-one-error-limit.md)). It costs time: microseconds, not nanoseconds
 ([benchmarks](docs/benchmarks-rust-v-cyrius.md)).
 
-dravya was a Rust crate up to 1.2.1. The port has all of its features, and is not released yet. Where the two differ, both
+dravya was a Rust crate up to 1.2.1. 2.0.0 is its port to Cyrius, with all of its features. Where the two differ, both
 values are in the [list of conflicts](docs/development/conflicts.md); the [migration guide](docs/guides/migration-from-rust.md)
 says what became of each part.
 

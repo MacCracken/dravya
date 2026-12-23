@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.0.0] - 2026-12-22
 
 dravya is now a Cyrius library: a port of the Rust crate 1.2.1 with all of its features. Its results are the accurate ones, and
 not 1.2.1's where the two differ.

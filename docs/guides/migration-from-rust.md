@@ -1,4 +1,4 @@
-# Migrating from the Rust crate, 1.2.1
+# Migrating from 1.2.1 (Rust) to 2.0.0 (Cyrius)
 
 Everything public in 1.2.1 has a counterpart. Results differ where 1.2.1 was not accurate:
 [conflicts.md](../development/conflicts.md) has both values, and [ADR 003](../adr/003-conflicts-with-1.2.1.md) the changes that

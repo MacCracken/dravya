@@ -2,7 +2,7 @@
 
 ## Use dravya
 
-In your `cyrius.cyml` (it needs Cyrius 6.7.24 or later; the tag is the release you want):
+In your `cyrius.cyml` (it needs Cyrius 6.7.24 or later):
 
 ```toml
 [build]
@@ -10,7 +10,7 @@ dce = true
 
 [deps.dravya]
 git = "https://github.com/MacCracken/dravya.git"
-tag = "<release>"
+tag = "2.0.0"
 modules = ["dist/dravya.cyr"]
 ```
 
