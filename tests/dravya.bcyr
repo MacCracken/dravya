@@ -1,0 +1,382 @@
+# dravya.bcyr — the twins of 1.2.1's 36 criterion benches, at criterion's arguments and by its names. The least of a
+# bench's windows is the figure to read on a busy host. docs/benchmarks-rust-v-cyrius.md has both sides.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+
+const WINDOWS = 9;
+
+var sink = 0;
+var state: *DravyaStress = 0;
+var strain: *DravyaStrain = 0;
+var small: *DravyaStrain = 0;
+var steel: *DravyaMaterial = 0;
+var table: *DravyaTempMaterial = 0;
+var plies: *DravyaPly = 0;
+var lamina: *DravyaLamina = 0;
+var ply_stress: *DravyaPlyStress = 0;
+var degradation: *DravyaDegradationFactors = 0;
+var peaks: *DravyaBuf = 0;
+var blocks: f64[200];
+var wave: f64[100];
+var signal: f64[1000];
+var path: f64[6] = { 0.003, 0.005, 0.0, -0.005, 0.0, 0.005 };
+var forces: f64[3] = { 200000.0, 50000.0, 0.0 };
+var angles: f64[4] = { 0.0, 0.7853981633974483, -0.7853981633974483, 1.5707963267948966 };
+
+fn b_stress_von_mises(): i64 {
+    var x: f64 = dravya_stress_von_mises(state);
+    return load64(&x);
+}
+
+fn b_stress_principal_stresses(): i64 {
+    var p: f64[3];
+    return dravya_stress_principal_stresses(state, &p) ^ load64(&p);
+}
+
+fn b_stress_max_shear(): i64 {
+    var x: f64 = dravya_stress_max_shear(state);
+    return load64(&x);
+}
+
+fn b_stress_j2(): i64 {
+    var x: f64 = dravya_stress_j2(state);
+    return load64(&x);
+}
+
+fn b_stress_deviatoric(): i64 {
+    var d: DravyaStress;
+    return dravya_stress_deviatoric(state, &d) ^ load64(&d);
+}
+
+fn b_elastic_hookes_law(): i64 {
+    var x: f64 = dravya_hookes_law(200000000000.0, 0.001);
+    return load64(&x);
+}
+
+fn b_elastic_bulk_modulus(): i64 {
+    var x: f64 = dravya_bulk_modulus(200000000000.0, 0.3);
+    return load64(&x);
+}
+
+fn b_beam_cantilever_deflection(): i64 {
+    var x: f64 = dravya_cantilever_deflection(1000.0, 1.0, 200000000000.0, 0.000000008333333333333334);
+    return load64(&x);
+}
+
+fn b_beam_euler_buckling(): i64 {
+    var x: f64 = dravya_euler_buckling_load(200000000000.0, 0.0000005208333333333334, 2.0);
+    return load64(&x);
+}
+
+fn b_beam_bending_stress_thin_strip(): i64 {
+    var x: f64 = dravya_bending_stress(1.0, 0.0005, 0.0000000000008333333333333334);
+    return load64(&x);
+}
+
+fn b_yield_safety_factor(): i64 {
+    var x: f64 = dravya_safety_factor(state, 250000000.0);
+    return load64(&x);
+}
+
+fn b_strain_effective_strain(): i64 {
+    var x: f64 = dravya_strain_effective(strain);
+    return load64(&x);
+}
+
+fn b_fatigue_basquin_cycles(): i64 {
+    var x: f64 = dravya_basquin_cycles(200000000.0, 1000000000.0, -0.1);
+    return load64(&x);
+}
+
+fn b_fatigue_miners_rule_100(): i64 {
+    var x: f64 = dravya_miners_rule(&blocks, 100);
+    return load64(&x);
+}
+
+fn b_fatigue_goodman_correction(): i64 {
+    var x: f64 = dravya_goodman_correction(100000000.0, 100000000.0, 400000000.0);
+    return load64(&x);
+}
+
+fn b_fatigue_rainflow_100(): i64 {
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    var e = dravya_rainflow_count(&wave, 100, &b);
+    e = e ^ b.len;
+    dravya_buf_drop(&b);
+    return e;
+}
+
+fn b_fatigue_rainflow_periodic_100(): i64 {
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    var e = dravya_rainflow_count_periodic(peaks.ptr, peaks.len, &b);
+    e = e ^ b.len;
+    dravya_buf_drop(&b);
+    return e;
+}
+
+fn b_fatigue_extract_turning_points_1000(): i64 {
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    var e = dravya_extract_turning_points(&signal, 1000, &b);
+    e = e ^ b.len;
+    dravya_buf_drop(&b);
+    return e;
+}
+
+fn b_fatigue_neuber_ramberg_osgood(): i64 {
+    var s: f64 = 0.0;
+    var t: f64 = 0.0;
+    return dravya_neuber_ramberg_osgood(2.5, 150000000.0, 200000000000.0, 1000000000.0, 10.0, &s, &t, 0) ^ load64(&s);
+}
+
+fn b_material_temp_dependent_at_temperature(): i64 {
+    var m: DravyaMaterial;
+    var e = dravya_temp_material_at(table, 812.0, &m);
+    dravya_material_drop(&m);
+    return e;
+}
+
+fn b_constitutive_stress_from_strain(): i64 {
+    var s: DravyaStress;
+    return dravya_stress_from_strain_3d(steel, small, &s) ^ load64(&s);
+}
+
+fn b_constitutive_stiffness_matrix(): i64 {
+    var c: f64[36];
+    return dravya_stiffness_matrix(200000000000.0, 0.3, &c) ^ load64(&c);
+}
+
+fn b_constitutive_elastic_perfectly_plastic(): i64 {
+    var s, y = dravya_elastic_perfectly_plastic(200000000000.0, 250000000.0, 0.005);
+    return y;
+}
+
+fn b_constitutive_bilinear_hardening(): i64 {
+    var s, p, y = dravya_bilinear_hardening(200000000000.0, 250000000.0, 20000000000.0, 0.005);
+    return y;
+}
+
+fn b_constitutive_ramberg_osgood_strain(): i64 {
+    var x: f64 = dravya_ramberg_osgood_strain(200000000000.0, 1000000000.0, 10.0, 300000000.0);
+    return load64(&x);
+}
+
+fn b_constitutive_ramberg_osgood_stress(): i64 {
+    var s: f64 = 0.0;
+    return dravya_ramberg_osgood_stress(200000000000.0, 1000000000.0, 10.0, 0.003, &s, 0) ^ load64(&s);
+}
+
+fn b_constitutive_ramberg_osgood_stress_n20(): i64 {
+    var s: f64 = 0.0;
+    return dravya_ramberg_osgood_stress(200000000000.0, 1000000000.0, 20.0, 0.2, &s, 0) ^ load64(&s);
+}
+
+fn b_constitutive_iso_hardening(): i64 {
+    var a: DravyaIsotropicHardening;
+    var b: DravyaIsotropicHardening;
+    dravya_isotropic_hardening_new(&a, 250000000.0, 10000000000.0);
+    var s: f64 = dravya_isotropic_hardening_apply_uniaxial(&a, 200000000000.0, 0.005, &b);
+    return load64(&s);
+}
+
+fn b_constitutive_kin_hardening_cycle(): i64 {
+    var a: DravyaKinematicHardening;
+    dravya_kinematic_hardening_new(&a, 250000000.0, 10000000000.0);
+    var s: f64 = 0.0;
+    var k = 0;
+    while (k < 6) {
+        s = dravya_kinematic_hardening_apply_uniaxial(&a, 200000000000.0, path[k], &a);
+        k = k + 1;
+    }
+    return load64(&s);
+}
+
+fn b_fracture_paris_law_life(): i64 {
+    var x: f64 = dravya_paris_law_life(0.00000000001, 3.0, 100.0, 0.001, 0.05);
+    return load64(&x);
+}
+
+fn b_fracture_ki_crack_at_hole(): i64 {
+    var x: f64 = dravya_ki_crack_at_hole(100000000.0, 0.005, 0.01);
+    return load64(&x);
+}
+
+fn b_composite_abd_matrix_4ply(): i64 {
+    var m: f64[27];
+    return dravya_abd_matrix(plies, 4, &m) ^ load64(&m);
+}
+
+fn b_composite_tsai_wu(): i64 {
+    var x: f64 = dravya_tsai_wu_failure_index(ply_stress, lamina);
+    return load64(&x);
+}
+
+fn b_composite_transform_stress(): i64 {
+    var s: DravyaPlyStress;
+    return dravya_transform_stress_to_material(100000000.0, 50000000.0, 30000000.0, 0.785, &s) ^ load64(&s);
+}
+
+fn b_composite_hashin(): i64 {
+    var h: DravyaHashinResult;
+    return dravya_hashin_failure(ply_stress, lamina, &h) ^ load64(&h);
+}
+
+fn b_composite_progressive_failure_4ply(): i64 {
+    var r: DravyaProgressiveFailureResult;
+    var e = dravya_progressive_failure(plies, 4, &forces, degradation, 20, &r);
+    e = e ^ r.iterations;
+    dravya_progressive_failure_result_drop(&r);
+    return e;
+}
+
+# Times WINDOWS windows of `calls` calls of `f`.
+fn measure(name: cstring, f, calls): i64 {
+    var b = bench_new(name);
+    var k = 0;
+    while (k < WINDOWS) {
+        bench_batch_start(b);
+        var i = 0;
+        while (i < calls) {
+            sink = sink ^ fncall0(f);
+            i = i + 1;
+        }
+        bench_batch_stop(b, calls);
+        k = k + 1;
+    }
+    bench_report(b);
+    return 0;
+}
+
+# The materials, plies and signals. Returns 0 or the code of what went wrong.
+fn prepare(): i64 {
+    dravya_stress_new(state, 100000000.0, 50000000.0, 30000000.0, 20000000.0, 10000000.0, 5000000.0);
+    dravya_strain_new(strain, 0.01, -0.003, -0.003, 0.005, 0.001, 0.002);
+    dravya_strain_new(small, 0.001, -0.0003, -0.0003, 0.0005, 0.0, 0.0);
+    var e = dravya_material_steel(steel);
+    ply_stress.sigma1 = 500000000.0;
+    ply_stress.sigma2 = 20000000.0;
+    ply_stress.tau12 = 30000000.0;
+    dravya_degradation_factors_default(degradation);
+    dravya_lamina_carbon_epoxy(lamina);
+    var temperatures: f64[8];
+    var metals[8 * 128];
+    var k = 0;
+    while (k < 4) {
+        dravya_ply_new(_dravya_ply(plies, k), lamina, angles[k], 0.000125);
+        k = k + 1;
+    }
+    k = 0;
+    while (k < 8) {
+        var m: *DravyaMaterial = &metals + k * sizeof(DravyaMaterial);
+        e = e | dravya_material_steel(m);
+        m.youngs_modulus = 200000000000.0 - 10000000000.0 * f64_from(k);
+        temperatures[k] = 293.0 + 100.0 * f64_from(k);
+        k = k + 1;
+    }
+    e = e | dravya_temp_material_new(table, "Steel", &temperatures, &metals, 8, 0);
+    k = 0;
+    while (k < 100) {
+        blocks[2 * k] = 10.0 * f64_from(k);
+        blocks[2 * k + 1] = 10000.0;
+        wave[k] = 100.0 * f64_sin(0.7 * f64_from(k));
+        k = k + 1;
+    }
+    dravya_buf_init(peaks, 0);
+    e = e | dravya_extract_turning_points(&wave, 100, peaks);
+    k = 0;
+    while (k < 100) {
+        wave[k] = 100.0 * f64_sin(0.1 * f64_from(k));
+        k = k + 1;
+    }
+    k = 0;
+    while (k < 1000) {
+        signal[k] = 100.0 * f64_sin(0.05 * f64_from(k)) + 10.0 * f64_sin(0.9 * f64_from(k));
+        k = k + 1;
+    }
+    return e;
+}
+
+# The structures live on main's frame.
+fn main(): i64 {
+    alloc_init();
+    var its_state: DravyaStress;
+    state = &its_state;
+    var its_strain: DravyaStrain;
+    strain = &its_strain;
+    var its_small: DravyaStrain;
+    small = &its_small;
+    var its_steel: DravyaMaterial;
+    steel = &its_steel;
+    var its_table: DravyaTempMaterial;
+    table = &its_table;
+    var its_lamina: DravyaLamina;
+    lamina = &its_lamina;
+    var its_ply_stress: DravyaPlyStress;
+    ply_stress = &its_ply_stress;
+    var its_degradation: DravyaDegradationFactors;
+    degradation = &its_degradation;
+    var its_peaks: DravyaBuf;
+    peaks = &its_peaks;
+    var its_plies[4 * 88];
+    plies = _dravya_ply(&its_plies, 0);
+    if (prepare() != DRAVYA_ERR_NONE) { return 1; }
+    measure("stress/von_mises", &b_stress_von_mises, 1024);
+    measure("stress/principal_stresses", &b_stress_principal_stresses, 256);
+    measure("stress/max_shear", &b_stress_max_shear, 256);
+    measure("stress/j2", &b_stress_j2, 1024);
+    measure("stress/deviatoric", &b_stress_deviatoric, 1024);
+    measure("elastic/hookes_law", &b_elastic_hookes_law, 4096);
+    measure("elastic/bulk_modulus", &b_elastic_bulk_modulus, 1024);
+    measure("beam/cantilever_deflection", &b_beam_cantilever_deflection, 1024);
+    measure("beam/euler_buckling", &b_beam_euler_buckling, 1024);
+    measure("beam/bending_stress_thin_strip", &b_beam_bending_stress_thin_strip, 1024);
+    measure("yield/safety_factor", &b_yield_safety_factor, 1024);
+    measure("strain/effective_strain", &b_strain_effective_strain, 1024);
+    measure("fatigue/basquin_cycles", &b_fatigue_basquin_cycles, 64);
+    measure("fatigue/miners_rule_100", &b_fatigue_miners_rule_100, 64);
+    measure("fatigue/goodman_correction", &b_fatigue_goodman_correction, 1024);
+    measure("fatigue/rainflow_100", &b_fatigue_rainflow_100, 64);
+    measure("fatigue/rainflow_periodic_100", &b_fatigue_rainflow_periodic_100, 64);
+    measure("fatigue/extract_turning_points_1000", &b_fatigue_extract_turning_points_1000, 64);
+    measure("fatigue/neuber_ramberg_osgood", &b_fatigue_neuber_ramberg_osgood, 16);
+    measure("material/temp_dependent_at_temperature", &b_material_temp_dependent_at_temperature, 256);
+    measure("constitutive/stress_from_strain", &b_constitutive_stress_from_strain, 256);
+    measure("constitutive/stiffness_matrix", &b_constitutive_stiffness_matrix, 256);
+    measure("constitutive/elastic_perfectly_plastic", &b_constitutive_elastic_perfectly_plastic, 1024);
+    measure("constitutive/bilinear_hardening", &b_constitutive_bilinear_hardening, 1024);
+    measure("constitutive/ramberg_osgood_strain", &b_constitutive_ramberg_osgood_strain, 256);
+    measure("constitutive/ramberg_osgood_stress", &b_constitutive_ramberg_osgood_stress, 16);
+    measure("constitutive/ramberg_osgood_stress_n20", &b_constitutive_ramberg_osgood_stress_n20, 16);
+    measure("constitutive/iso_hardening", &b_constitutive_iso_hardening, 256);
+    measure("constitutive/kin_hardening_cycle", &b_constitutive_kin_hardening_cycle, 64);
+    measure("fracture/paris_law_life", &b_fracture_paris_law_life, 64);
+    measure("fracture/ki_crack_at_hole", &b_fracture_ki_crack_at_hole, 256);
+    measure("composite/abd_matrix_4ply", &b_composite_abd_matrix_4ply, 16);
+    measure("composite/tsai_wu", &b_composite_tsai_wu, 256);
+    measure("composite/transform_stress", &b_composite_transform_stress, 64);
+    measure("composite/hashin", &b_composite_hashin, 256);
+    measure("composite/progressive_failure_4ply", &b_composite_progressive_failure_4ply, 1);
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

@@ -1,0 +1,435 @@
+# stress.cyr — the symmetric stress tensor: its invariants, its principal values and what criteria are made of.
+#
+# Everything here is a polynomial, a quotient or a root in the six components as they were given: a function never
+# starts from another's rounded result, so a small difference of large stresses keeps all its digits.
+
+# A symmetric stress tensor: three normal stresses and three shear stresses.
+struct DravyaStress { xx: f64; yy: f64; zz: f64; xy: f64; yz: f64; xz: f64; }
+
+# Six f64s in a row at `s`: a stress or a strain. The `_dravya_six_` functions serve both.
+fn _dravya_six_new(s, xx: f64, yy: f64, zz: f64, xy: f64, yz: f64, xz: f64): i64 {
+    store64(s, load64(&xx));
+    store64(s + 8, load64(&yy));
+    store64(s + 16, load64(&zz));
+    store64(s + 24, load64(&xy));
+    store64(s + 32, load64(&yz));
+    store64(s + 40, load64(&xz));
+    return 0;
+}
+
+# Sets the six components.
+fn dravya_stress_new(s: *DravyaStress, xx: f64, yy: f64, zz: f64, xy: f64, yz: f64, xz: f64): i64 {
+    return _dravya_six_new(s, xx, yy, zz, xy, yz, xz);
+}
+
+# No stress.
+fn dravya_stress_zero(s: *DravyaStress): i64 { return dravya_stress_new(s, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }
+
+# Tension along x, or compression for a negative sigma.
+fn dravya_stress_uniaxial(s: *DravyaStress, sigma: f64): i64 {
+    return dravya_stress_new(s, sigma, 0.0, 0.0, 0.0, 0.0, 0.0);
+}
+
+# The same normal stress in every direction.
+fn dravya_stress_hydrostatic_state(s: *DravyaStress, pressure: f64): i64 {
+    return dravya_stress_new(s, pressure, pressure, pressure, 0.0, 0.0, 0.0);
+}
+
+# Pure shear in the xy plane.
+fn dravya_stress_pure_shear(s: *DravyaStress, tau: f64): i64 {
+    return dravya_stress_new(s, 0.0, 0.0, 0.0, tau, 0.0, 0.0);
+}
+
+# out = a + b, a - b and a * factor, component by component, of six. `out` may be an operand.
+fn _dravya_six_add(a, b, out): i64 {
+    var i = 0;
+    while (i < 48) {
+        var r: f64 = _drx_fadd(load64(a + i), load64(b + i));
+        store64(out + i, load64(&r));
+        i = i + 8;
+    }
+    return 0;
+}
+
+fn _dravya_six_sub(a, b, out): i64 {
+    var i = 0;
+    while (i < 48) {
+        var r: f64 = _drx_fsub(load64(a + i), load64(b + i));
+        store64(out + i, load64(&r));
+        i = i + 8;
+    }
+    return 0;
+}
+
+fn _dravya_six_scale(a, factor: f64, out): i64 {
+    var i = 0;
+    while (i < 48) {
+        var r: f64 = _drx_fmul(load64(a + i), factor);
+        store64(out + i, load64(&r));
+        i = i + 8;
+    }
+    return 0;
+}
+
+fn dravya_stress_add(a: *DravyaStress, b: *DravyaStress, out: *DravyaStress): i64 { return _dravya_six_add(a, b, out); }
+fn dravya_stress_sub(a: *DravyaStress, b: *DravyaStress, out: *DravyaStress): i64 { return _dravya_six_sub(a, b, out); }
+fn dravya_stress_scale(a: *DravyaStress, factor: f64, out: *DravyaStress): i64 {
+    return _dravya_six_scale(a, factor, out);
+}
+
+# (2 a - b - c) / 3: a less the mean of the three.
+fn _dravya_deviator(a: f64, b: f64, c: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_quot(&w, _drx_add(&w, _drx_gap(&w, a, b), _drx_gap(&w, a, c)), _drx_i(&w, 3));
+}
+
+# The deviator of six: the normal ones less their mean. `out` may be `s`.
+fn _dravya_six_deviatoric(s, out): i64 {
+    var x: f64 = load64(s);
+    var y: f64 = load64(s + 8);
+    var z: f64 = load64(s + 16);
+    return _dravya_six_new(out, _dravya_deviator(x, y, z), _dravya_deviator(y, z, x), _dravya_deviator(z, x, y),
+      load64(s + 24), load64(s + 32), load64(s + 40));
+}
+
+# The sum of the first three of six.
+#must_use
+fn _dravya_six_trace(s): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var a = _drx_add(&w, _drx_f(&w, load64(s)), _drx_f(&w, load64(s + 8)));
+    return _drx_out(_drx_add(&w, a, _drx_f(&w, load64(s + 16))));
+}
+
+# The deviatoric stress: s_ij = sigma_ij - sigma_m delta_ij. `out` may be `s`.
+fn dravya_stress_deviatoric(s: *DravyaStress, out: *DravyaStress): i64 { return _dravya_six_deviatoric(s, out); }
+
+# I1, I2 and I3, exact.
+fn _dravya_i1(w, s: *DravyaStress): *DrX {
+    return _drx_add(w, _drx_add(w, _drx_f(w, s.xx), _drx_f(w, s.yy)), _drx_f(w, s.zz));
+}
+
+fn _dravya_i2(w, s: *DravyaStress): *DrX {
+    var a = _drx_add(w, _drx_ff(w, s.xx, s.yy), _drx_ff(w, s.yy, s.zz));
+    a = _drx_add(w, a, _drx_ff(w, s.zz, s.xx));
+    var b = _drx_add(w, _drx_powi(w, s.xy, 2), _drx_powi(w, s.yz, 2));
+    return _drx_sub(w, a, _drx_add(w, b, _drx_powi(w, s.xz, 2)));
+}
+
+fn _dravya_i3(w, s: *DravyaStress): *DrX {
+    var a = _drx_add(w, _drx_mulf(w, _drx_ff(w, s.xx, s.yy), s.zz),
+      _drx_scale(w, _drx_mulf(w, _drx_ff(w, s.xy, s.yz), s.xz), 1));
+    var b = _drx_add(w, _drx_mulf(w, _drx_powi(w, s.yz, 2), s.xx), _drx_mulf(w, _drx_powi(w, s.xz, 2), s.yy));
+    return _drx_sub(w, a, _drx_add(w, b, _drx_mulf(w, _drx_powi(w, s.xy, 2), s.zz)));
+}
+
+# 6 J2 = (xx - yy)^2 + (yy - zz)^2 + (zz - xx)^2 + 6 (xy^2 + yz^2 + xz^2), exact.
+fn _dravya_six_j2(w, s: *DravyaStress): *DrX {
+    var a = _drx_add(w, _drx_sqr(w, _drx_gap(w, s.xx, s.yy)), _drx_sqr(w, _drx_gap(w, s.yy, s.zz)));
+    a = _drx_add(w, a, _drx_sqr(w, _drx_gap(w, s.zz, s.xx)));
+    var b = _drx_add(w, _drx_powi(w, s.xy, 2), _drx_powi(w, s.yz, 2));
+    return _drx_add(w, a, _drx_muli(w, _drx_add(w, b, _drx_powi(w, s.xz, 2)), 6));
+}
+
+# Mean stress: (xx + yy + zz) / 3.
+#must_use
+fn dravya_stress_hydrostatic(s: *DravyaStress): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_quot(&w, _dravya_i1(&w, s), _drx_i(&w, 3));
+}
+
+# First invariant, the trace: xx + yy + zz.
+#must_use
+fn dravya_stress_i1(s: *DravyaStress): f64 { return _dravya_six_trace(s); }
+
+# Second invariant: xx yy + yy zz + zz xx - xy^2 - yz^2 - xz^2.
+#must_use
+fn dravya_stress_i2(s: *DravyaStress): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_dravya_i2(&w, s));
+}
+
+# Third invariant, the determinant.
+#must_use
+fn dravya_stress_i3(s: *DravyaStress): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_dravya_i3(&w, s));
+}
+
+# Second invariant of the deviator: J2 = s_ij s_ij / 2, a third of the von Mises stress squared.
+#must_use
+fn dravya_stress_j2(s: *DravyaStress): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_quot(&w, _dravya_six_j2(&w, s), _drx_i(&w, 6));
+}
+
+# Von Mises' equivalent stress: sqrt(3 J2).
+#must_use
+fn dravya_stress_von_mises(s: *DravyaStress): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_root(&w, _dravya_six_j2(&w, s), _drx_i(&w, 2));
+}
+
+# Octahedral shear stress: sqrt(2 J2 / 3).
+#must_use
+fn dravya_stress_octahedral_shear(s: *DravyaStress): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_root(&w, _dravya_six_j2(&w, s), _drx_i(&w, 9));
+}
+
+# The principal stresses -----------------------------------------------------------------------------------------------
+
+# Whether every component is a finite number.
+#must_use
+fn _dravya_six_finite(s): i64 {
+    var i = 0;
+    while (i < 48) {
+        if (f64_is_finite(load64(s + i)) == 0) { return 0; }
+        i = i + 8;
+    }
+    return 1;
+}
+
+# Turns the matrix `m`, three diagonal f64s and then the 01, 12 and 02 ones, in the plane of p and q so that its entry
+# there vanishes. `r` is the third axis.
+fn _dravya_jacobi_turn(m: *f64, p, q, pq, pr, qr): i64 {
+    var a: f64 = m[pq];
+    if (a == 0.0) { return 0; }
+    var h: f64 = m[q] - m[p];
+    var t: f64 = 0.5 * h / a;
+    if (f64_abs(t) > 100000000.0) { t = 0.5 / t; } else {
+        var root: f64 = f64_abs(t) + f64_sqrt(t * t + 1.0);
+        if (t < 0.0) { t = -1.0 / root; } else { t = 1.0 / root; }
+    }
+    var c: f64 = 1.0 / f64_sqrt(t * t + 1.0);
+    var s: f64 = t * c;
+    m[p] = m[p] - t * a;
+    m[q] = m[q] + t * a;
+    m[pq] = 0.0;
+    var x: f64 = m[pr];
+    var y: f64 = m[qr];
+    m[pr] = c * x - s * y;
+    m[qr] = s * x + c * y;
+    return 0;
+}
+
+# A guess at the eigenvalues, largest first, into three f64s at `out`: Jacobi's rotations in plain binary64, on the
+# matrix with `shift` taken off its diagonal and scaled to about 1. What is made of the guess does not depend on it.
+fn _dravya_eigen_guess(s: *DravyaStress, shift: f64, out: *f64): i64 {
+    var m: f64[6];
+    m[0] = s.xx - shift;
+    m[1] = s.yy - shift;
+    m[2] = s.zz - shift;
+    m[3] = s.xy;
+    m[4] = s.yz;
+    m[5] = s.xz;
+    var big: f64 = 0.0;
+    var i = 0;
+    while (i < 6) {
+        if (f64_abs(m[i]) > big) { big = f64_abs(m[i]); }
+        i = i + 1;
+    }
+    if (big > 0.0 && f64_is_finite(load64(&big)) == 1) {
+        i = 0;
+        while (i < 6) { m[i] = m[i] / big; i = i + 1; }
+        i = 0;
+        while (i < 6 && (m[3] != 0.0 || m[4] != 0.0 || m[5] != 0.0)) {
+            _dravya_jacobi_turn(&m, 0, 1, 3, 5, 4);
+            _dravya_jacobi_turn(&m, 1, 2, 4, 3, 5);
+            _dravya_jacobi_turn(&m, 0, 2, 5, 3, 4);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 3) { m[i] = m[i] * big; i = i + 1; }
+    }
+    if (m[0] < m[1]) { big = m[0]; m[0] = m[1]; m[1] = big; }
+    if (m[1] < m[2]) { big = m[1]; m[1] = m[2]; m[2] = big; }
+    if (m[0] < m[1]) { big = m[0]; m[0] = m[1]; m[1] = big; }
+    out[0] = m[0];
+    out[1] = m[1];
+    out[2] = m[2];
+    return 0;
+}
+
+# How many of t^3 + a t^2 + b t + c's roots, all of them real, are above 0, and how many are 0: Descartes' rule of
+# signs, which is exact when every root is real.
+fn _dravya_roots_above(a: *DrX, b: *DrX, c: *DrX): (i64, i64) {
+    var sa = _drx_sign(a);
+    var sb = _drx_sign(b);
+    var sc = _drx_sign(c);
+    var above = 0;
+    var last = 1;
+    if (sa == -last) { above = above + 1; last = sa; }
+    if (sb == -last) { above = above + 1; last = sb; }
+    if (sc == -last) { above = above + 1; }
+    if (sc != 0) { return (above, 0); }
+    if (sb != 0) { return (above, 1); }
+    if (sa != 0) { return (above, 2); }
+    return (above, 3);
+}
+
+# The sign of the k-th largest eigenvalue less x, for the `ctx` that holds k, I1, I2 and I3: from the signs of the
+# characteristic polynomial's coefficients about x.
+fn _dravya_eigen_cmp(ctx, w, x): i64 {
+    var i1 = load64(ctx + 8);
+    var i2 = load64(ctx + 16);
+    var i3 = load64(ctx + 24);
+    var a = _drx_sub(w, _drx_muli(w, x, 3), i1);
+    var b = _drx_add(w, _drx_mul(w, _drx_sub(w, _drx_muli(w, x, 3), _drx_scale(w, i1, 1)), x), i2);
+    var c = _drx_add(w, _drx_mul(w, _drx_sub(w, x, i1), x), i2);
+    c = _drx_sub(w, _drx_mul(w, c, x), i3);
+    var above, on = _dravya_roots_above(a, b, c);
+    if (above >= load64(ctx)) { return 1; }
+    if (above + on >= load64(ctx)) { return 0; }
+    return -1;
+}
+
+# The principal stresses, the largest first, into three f64s at `out`: the eigenvalues of the tensor, each rounded once.
+# They are three NaNs when a component is a NaN or an infinity.
+fn dravya_stress_principal_stresses(s: *DravyaStress, out: *f64): i64 {
+    if (_dravya_six_finite(s) == 0) {
+        out[0] = _drx_from_bits(_DRX_NAN_BITS);
+        out[1] = out[0];
+        out[2] = out[0];
+        return 0;
+    }
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var ctx: i64[4];
+    ctx[1] = _dravya_i1(&w, s);
+    ctx[2] = _dravya_i2(&w, s);
+    ctx[3] = _dravya_i3(&w, s);
+    var guess: f64[3];
+    _dravya_eigen_guess(s, 0.0, &guess);
+    var k = 0;
+    while (k < 3) {
+        ctx[0] = k + 1;
+        out[k] = _drx_find(&w, &_dravya_eigen_cmp, &ctx, guess[k]);
+        k = k + 1;
+    }
+    return 0;
+}
+
+# Shear ----------------------------------------------------------------------------------------------------------------
+
+# With D = sigma1 - sigma3, 3 D^2 is the largest root of v^3 - 6 P v^2 + 9 P^2 v + (Q^2 - 4 P^3), where P = I1^2 - 3 I2
+# and Q = 2 I1^3 - 9 I1 I2 + 27 I3; the other two are 3 (sigma1 - sigma2)^2 and 3 (sigma2 - sigma3)^2. These are P and
+# Q^2 - 4 P^3, exact.
+fn _dravya_spread(w, s: *DravyaStress, ctx): i64 {
+    var i1 = _dravya_i1(w, s);
+    var i2 = _dravya_i2(w, s);
+    var p = _drx_scale(w, _dravya_six_j2(w, s), -1);
+    var q = _drx_mul(w, _drx_sub(w, _drx_scale(w, _drx_sqr(w, i1), 1), _drx_muli(w, i2, 9)), i1);
+    q = _drx_add(w, q, _drx_muli(w, _dravya_i3(w, s), 27));
+    store64(ctx, p);
+    store64(ctx + 8, _drx_sub(w, _drx_sqr(w, q), _drx_scale(w, _drx_mul(w, _drx_sqr(w, p), p), 2)));
+    return 0;
+}
+
+# The sign of m D - n for exact m >= 0 and n >= 0, with `ctx` from _dravya_spread: the polynomial about 3 n^2, its roots
+# scaled by m^2.
+fn _dravya_spread_cmp(ctx, w, m, n): i64 {
+    var m2 = _drx_sqr(w, m);
+    var p = _drx_mul(w, load64(ctx), m2);
+    var last = _drx_mul(w, load64(ctx + 8), _drx_mul(w, _drx_sqr(w, m2), m2));
+    var v = _drx_muli(w, _drx_sqr(w, n), 3);
+    var a = _drx_muli(w, _drx_sub(w, v, _drx_scale(w, p, 1)), 3);
+    var b = _drx_sub(w, v, p);
+    b = _drx_muli(w, _drx_mul(w, b, _drx_sub(w, b, _drx_scale(w, p, 1))), 3);
+    var c = _drx_sqr(w, _drx_sub(w, v, _drx_muli(w, p, 3)));
+    c = _drx_add(w, _drx_mul(w, c, v), last);
+    var above, on = _dravya_roots_above(a, b, c);
+    if (above > 0) { return 1; }
+    if (on > 0) { return 0; }
+    return -1;
+}
+
+# The sign of D / 2 - x.
+fn _dravya_max_shear_cmp(ctx, w, x): i64 {
+    if (_drx_sign(x) < 0) { return 1; }
+    return _dravya_spread_cmp(ctx, w, _drx_i(w, 1), _drx_scale(w, x, 1));
+}
+
+# A guess at D: the tensor less yy on its diagonal has the same one, with the digits a large mean would hide.
+fn _dravya_spread_guess(s: *DravyaStress): f64 {
+    var g: f64[3];
+    _dravya_eigen_guess(s, s.yy, &g);
+    return g[0] - g[2];
+}
+
+# Largest shear stress, Tresca's: (sigma1 - sigma3) / 2. A NaN when a component is a NaN or an infinity.
+#must_use
+fn dravya_stress_max_shear(s: *DravyaStress): f64 {
+    if (_dravya_six_finite(s) == 0) { return _drx_from_bits(_DRX_NAN_BITS); }
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var ctx: i64[2];
+    _dravya_spread(&w, s, &ctx);
+    return _drx_find(&w, &_dravya_max_shear_cmp, &ctx, 0.5 * _dravya_spread_guess(s));
+}
+
+# Text -----------------------------------------------------------------------------------------------------------------
+
+# Appends "[" and the six components as `{:.3e}` with their names, and "]". On a failure `out` is as it was.
+fn _dravya_six_display(s, names, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = _dravya_buf_cstr(out, "[");
+    var i = 0;
+    while (i < 6) {
+        var text[32];
+        if (i > 0) { e = e | _dravya_buf_cstr(out, ", "); }
+        e = e | _dravya_buf_cstr(out, names) | _dravya_buf_cstr(out, "=");
+        e = e | _dravya_buf_append(out, &text, fmt_float_exp_buf(load64(s + i * 8), &text, 3), 1);
+        names = names + strlen(names) + 1;
+        i = i + 1;
+    }
+    e = e | _dravya_buf_cstr(out, "]");
+    if (e != DRAVYA_ERR_NONE) { out.len = before; }
+    return e;
+}
+
+# Appends the tensor's text, "[σxx=2.500e8, σyy=0.000e0, …]", as 1.2.1's Display writes it.
+#must_use
+fn dravya_stress_display(s: *DravyaStress, out: *DravyaBuf): i64 {
+    return _dravya_six_display(s, "σxx\0σyy\0σzz\0τxy\0τyz\0τxz\0", out);
+}
+
+# Equality and JSON ----------------------------------------------------------------------------------------------------
+# A tensor's JSON is {"components":[xx,yy,zz,xy,yz,xz]}, and a strain tensor's too.
+
+#must_use
+fn _dravya_six_to_json(s, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = _dravya_buf_cstr(out, "{\"components\":") | _dravya_json_put_cells(out, s, 6) | _dravya_buf_cstr(out, "}");
+    return _dravya_json_wrote(out, before, e);
+}
+
+#must_use
+fn _dravya_six_from_json(s, p, n, err: *DravyaError): i64 {
+    var read: f64[6];
+    var r: DravyaJson;
+    var v = _dravya_json_struct(&r, _dravya_json_open(&r, p, n, err), 1);
+    _dravya_json_cells(&r, _dravya_json_field(&r, v, 0, "components"), 6, &read);
+    var e = _dravya_json_close(&r);
+    if (e == DRAVYA_ERR_NONE) { memcpy(s, &read, 48); }
+    return e;
+}
+
+# Whether two tensors are equal, number by number.
+#must_use
+fn dravya_stress_eq(a: *DravyaStress, b: *DravyaStress): i64 { return _dravya_cells_eq(a, b, 6); }
+
+#must_use
+fn dravya_stress_to_json(s: *DravyaStress, out: *DravyaBuf): i64 { return _dravya_six_to_json(s, out); }
+
+#must_use
+fn dravya_stress_from_json(s: *DravyaStress, p, n, err: *DravyaError): i64 {
+    return _dravya_six_from_json(s, p, n, err);
+}

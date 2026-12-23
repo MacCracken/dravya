@@ -1,0 +1,47 @@
+# register.tcyr — every case of the conflict register (ADR 003): where 1.2.1 is off, the port gives the exact value.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+include "lib/hisab.cyr"
+include "lib/ushma.cyr"
+include "src/thermal.cyr"
+include "tests/truth_core.cyr"
+include "tests/truth_solids.cyr"
+include "tests/truth_metals.cyr"
+include "tests/truth_laminates.cyr"
+include "tests/truth_thermal.cyr"
+
+fn register_find(name): i64 {
+    var f = solids_find(name);
+    if (f == 0) { f = metals_find(name); }
+    if (f == 0) { f = laminates_find(name); }
+    if (f == 0) { f = thermal_find(name); }
+    return f;
+}
+
+fn main() {
+    alloc_init();
+    test_group("the proved values");
+    assert_gt(truth_file("tests/golden/register.txt", &register_find), 60, "rows");
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

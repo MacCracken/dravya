@@ -1,0 +1,412 @@
+# thermal.cyr — the bridge to ushma: stress from the temperatures of ushma's grids and networks, and what a history of
+# them does to a material.
+#
+# It is a bundle of its own, dist/dravya-thermal.cyr: a program lists it after dist/dravya.cyr, beside ushma, which
+# brings hisab. The temperatures are ushma's, in binary64; every number made from them here is within the one limit (ADR
+# 002).
+
+# Single states --------------------------------------------------------------------------------------------------------
+
+# The material as ushma has it. The conductivity and the specific heat are not a dravya material's, so they are given;
+# the melting and boiling point are 0, ushma's "not applicable". The name is the material's own memory: keep `m` while
+# `out` is used.
+fn dravya_to_thermal_material(m: *DravyaMaterial, conductivity: f64, specific_heat: f64, out: *UsMaterial): i64 {
+    out.name = m.name;
+    out.name_len = m.name_len;
+    out.conductivity = conductivity;
+    out.specific_heat = specific_heat;
+    out.density = m.density;
+    out.melting_point = 0.0;
+    out.boiling_point = 0.0;
+    return DRAVYA_ERR_NONE;
+}
+
+# The strain of a free body that a change of temperature alone makes: alpha dT on the three normals, no shear.
+fn dravya_thermal_strain_tensor(m: *DravyaMaterial, delta_t: f64, out: *DravyaStrain): i64 {
+    var e: f64 = dravya_material_thermal_strain(m, delta_t);
+    return dravya_strain_new(out, e, e, e, 0.0, 0.0, 0.0);
+}
+
+# How a body is held against thermal expansion.
+enum DravyaThermalConstraint {
+    # A bar held along x alone: sigma_xx = -E alpha dT.
+    DRAVYA_THERMAL_UNIAXIAL = 0;
+    # A thin plate or a free surface held in its plane, as in thermal shock: sigma_xx = sigma_yy = -E alpha dT / (1 -
+    # nu) and sigma_zz = 0. What the yield checks here use.
+    DRAVYA_THERMAL_BIAXIAL = 1;
+    # A body held in all directions: -E alpha dT / (1 - 2 nu) on the three normals. That is hydrostatic: its von Mises
+    # stress is 0, and it never yields.
+    DRAVYA_THERMAL_TRIAXIAL = 2;
+}
+
+# The divisor of a constraint: 1, 1 - nu or 1 - 2 nu.
+#must_use
+fn _dravya_held(w, m: *DravyaMaterial, constraint): *DrX {
+    if (constraint == DRAVYA_THERMAL_UNIAXIAL) { return _drx_i(w, 1); }
+    if (constraint == DRAVYA_THERMAL_TRIAXIAL) { return _dravya_one_2nu(w, m.poisson_ratio); }
+    return _drx_sub(w, _drx_i(w, 1), _drx_f(w, m.poisson_ratio));
+}
+
+# E alpha (t - reference).
+#must_use
+fn _dravya_held_stress(w, m: *DravyaMaterial, t: f64, reference: f64): *DrX {
+    return _drx_mul(w, _drx_ff(w, m.youngs_modulus, m.thermal_expansion), _drx_gap(w, t, reference));
+}
+
+# The stress on the held normals at a temperature t: infinite where the divisor is 0, and 0 there for no change.
+#must_use
+fn _dravya_held_at(m: *DravyaMaterial, t: f64, reference: f64, constraint): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var x: *DrX = _drx_neg(&w, _dravya_held_stress(&w, m, t, reference));
+    var d: *DrX = _dravya_held(&w, m, constraint);
+    if (d.cls == _DRX_ZERO && x.cls != _DRX_NAN) {
+        if (x.cls == _DRX_ZERO) { return 0.0; }
+        return _drx_out(_drx_special(&w, _DRX_INF, x.neg));
+    }
+    return _drx_quot(&w, x, d);
+}
+
+fn _dravya_held_tensor(m: *DravyaMaterial, t: f64, reference: f64, constraint, out: *DravyaStress): i64 {
+    var x: f64 = _dravya_held_at(m, t, reference, constraint);
+    var y: f64 = x;
+    var z: f64 = x;
+    if (constraint == DRAVYA_THERMAL_UNIAXIAL) { y = 0.0; }
+    if (constraint != DRAVYA_THERMAL_TRIAXIAL) { z = 0.0; }
+    return dravya_stress_new(out, x, y, z, 0.0, 0.0, 0.0);
+}
+
+# The stress of a body held in all directions, for a change of temperature: see DRAVYA_THERMAL_TRIAXIAL.
+fn dravya_constrained_thermal_stress(m: *DravyaMaterial, delta_t: f64, out: *DravyaStress): i64 {
+    return _dravya_held_tensor(m, delta_t, 0.0, DRAVYA_THERMAL_TRIAXIAL, out);
+}
+
+# The stress under a constraint. Tension is positive, so heating gives compression. Where nu makes the divisor 0 the
+# stress is infinite, or 0 for no change.
+fn dravya_constrained_thermal_stress_with(m: *DravyaMaterial, delta_t: f64, constraint, out: *DravyaStress): i64 {
+    return _dravya_held_tensor(m, delta_t, 0.0, constraint, out);
+}
+
+# What is left of a total strain without the thermal one, for a constitutive law to turn into stress.
+fn dravya_mechanical_strain(total: *DravyaStrain, m: *DravyaMaterial, delta_t: f64, out: *DravyaStrain): i64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var e = _drx_ff(&w, m.thermal_expansion, delta_t);
+    var xx: f64 = _drx_out(_drx_sub(&w, _drx_f(&w, total.xx), e));
+    var yy: f64 = _drx_out(_drx_sub(&w, _drx_f(&w, total.yy), e));
+    var zz: f64 = _drx_out(_drx_sub(&w, _drx_f(&w, total.zz), e));
+    return dravya_strain_new(out, xx, yy, zz, total.xy, total.yz, total.xz);
+}
+
+# Whether the von Mises stress of the biaxial constraint has reached the yield strength at a temperature t.
+#must_use
+fn _dravya_held_yields(m: *DravyaMaterial, t: f64, reference: f64): i64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var x: *DrX = _drx_abs(&w, _dravya_held_stress(&w, m, t, reference));
+    var d: *DrX = _drx_abs(&w, _dravya_held(&w, m, DRAVYA_THERMAL_BIAXIAL));
+    if (d.cls == _DRX_ZERO && x.cls != _DRX_ZERO) { return x.cls != _DRX_NAN && m.yield_strength == m.yield_strength; }
+    if (d.cls == _DRX_ZERO) { return m.yield_strength <= 0.0; }
+    var s = _drx_cmp(&w, x, _drx_mulf(&w, d, m.yield_strength));
+    return s == 0 || s == 1;
+}
+
+# The greatest change of temperature, up or down, before von Mises yield: dravya_max_thermal_delta_t_with for the
+# biaxial constraint. (Before 1.2.1 it was sigma_y (1 - 2 nu) / (E alpha), which is no yield criterion.)
+#must_use
+fn dravya_max_thermal_delta_t(m: *DravyaMaterial): f64 {
+    return dravya_max_thermal_delta_t_with(m, DRAVYA_THERMAL_BIAXIAL);
+}
+
+# sigma_y / (E |alpha|) for a bar, sigma_y (1 - nu) / (E |alpha|) for a plate, and infinity for a body held all round
+# and for a material that does not expand.
+#must_use
+fn dravya_max_thermal_delta_t_with(m: *DravyaMaterial, constraint): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d: *DrX = _drx_abs(&w, _drx_ff(&w, m.youngs_modulus, m.thermal_expansion));
+    if (d.cls == _DRX_ZERO || constraint == DRAVYA_THERMAL_TRIAXIAL) { return _drx_from_bits(_DRX_INF_BITS); }
+    return _drx_quot(&w, _drx_mulf(&w, _dravya_held(&w, m, constraint), m.yield_strength), d);
+}
+
+# Grids and networks ---------------------------------------------------------------------------------------------------
+
+# Appends the stress at each node of a grid, of a body held in all directions that has none at the reference
+# temperature, to `out`, a buffer of DravyaStress. For partial constraint use dravya_mechanical_strain with the true
+# displacements. DRAVYA_ERR_OUT_OF_MEMORY leaves `out` as it was.
+#must_use
+fn dravya_stress_from_thermal_grid_1d(m: *DravyaMaterial, g: *UsGrid1D, reference: f64, out: *DravyaBuf): i64 {
+    var n = us_grid1d_len(g);
+    var e = _dravya_buf_reserve(out, out.len + n, sizeof(DravyaStress));
+    var i = 0;
+    while (i < n && e == DRAVYA_ERR_NONE) {
+        _dravya_held_tensor(m, us_grid1d_node(g, i), reference, DRAVYA_THERMAL_TRIAXIAL, out.ptr + 48 * out.len);
+        out.len = out.len + 1;
+        i = i + 1;
+    }
+    return e;
+}
+
+# The same for a grid of ny rows of nx nodes, row by row: node i of row j is number j nx + i of those appended.
+#must_use
+fn dravya_stress_from_thermal_grid_2d(m: *DravyaMaterial, g: *UsGrid2D, reference: f64, out: *DravyaBuf): i64 {
+    var n = g.nx * g.ny;
+    var e = _dravya_buf_reserve(out, out.len + n, sizeof(DravyaStress));
+    var i = 0;
+    while (i < n && e == DRAVYA_ERR_NONE) {
+        _dravya_held_tensor(m, us_grid2d_node(g, i % g.nx, i / g.nx), reference, DRAVYA_THERMAL_TRIAXIAL,
+          out.ptr + 48 * out.len);
+        out.len = out.len + 1;
+        i = i + 1;
+    }
+    return e;
+}
+
+# The first node of a grid that yields under the biaxial constraint, or -1 when none does.
+#must_use
+fn dravya_find_thermal_yield_1d(m: *DravyaMaterial, g: *UsGrid1D, reference: f64): i64 {
+    var n = us_grid1d_len(g);
+    var i = 0;
+    while (i < n) {
+        if (_dravya_held_yields(m, us_grid1d_node(g, i), reference) == 1) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+# Solves a network for its steady temperatures and appends the stress at each node, of a body held in all directions, to
+# `out`, a buffer of DravyaStress. DRAVYA_ERR_INVALID_MATERIAL when ushma refuses the network, as 1.2.1 has it, or
+# DRAVYA_ERR_OUT_OF_MEMORY: `out` is as it was then.
+#must_use
+fn dravya_stress_from_thermal_network(m: *DravyaMaterial, net: *UsNetwork, reference: f64, out: *DravyaBuf,
+  err: *DravyaError): i64 {
+    var n = net.num_nodes;
+    if (n < 0) { n = 0; }
+    var temps: DravyaBuf;
+    dravya_buf_init(&temps, 0);
+    var e = _dravya_buf_reserve(&temps, n + 1, 8) | _dravya_buf_reserve(out, out.len + n, sizeof(DravyaStress));
+    if (e != DRAVYA_ERR_NONE) { _dravya_fail(err, e, "", 0.0, ""); }
+    else {
+        var t, v = us_network_solve(net, temps.ptr, n);
+        if (is_ok(t) == 0) {
+            e = _dravya_fail(err, DRAVYA_ERR_INVALID_MATERIAL, "thermal network solve failed", 0.0, "");
+        }
+    }
+    var i = 0;
+    while (i < n && e == DRAVYA_ERR_NONE) {
+        _dravya_held_tensor(m, load64(temps.ptr + 8 * i), reference, DRAVYA_THERMAL_TRIAXIAL, out.ptr + 48 * out.len);
+        out.len = out.len + 1;
+        i = i + 1;
+    }
+    dravya_buf_drop(&temps);
+    return e;
+}
+
+# Histories ------------------------------------------------------------------------------------------------------------
+
+# A grid at one time of a run, under the biaxial constraint. `temperatures` (K), `von_mises` (Pa) and `signed_stress`,
+# the stress in the plane with its sign (Pa, below 0 in compression): an f64 a node. The signed stress keeps the
+# reversals between heating and cooling, which von Mises' folds onto each other. `first_yield_node` is -1 when none has
+# yielded.
+struct DravyaThermalStep {
+    temperatures: DravyaBuf; von_mises: DravyaBuf; signed_stress: DravyaBuf;
+    any_yielded; first_yield_node; time: f64;
+}
+
+# Frees a history that dravya_transient_thermal_stress_1d filled, and leaves it empty.
+fn dravya_thermal_history_drop(history: *DravyaBuf): i64 {
+    while (history.len > 0) {
+        history.len = history.len - 1;
+        _dravya_thermal_step_drop(history.ptr + history.len * sizeof(DravyaThermalStep));
+    }
+    return dravya_buf_drop(history);
+}
+
+fn _dravya_thermal_step_drop(s): i64 {
+    var k = 0;
+    while (k < 3) {
+        dravya_buf_drop(_dravya_list(s, k));
+        k = k + 1;
+    }
+    return DRAVYA_ERR_NONE;
+}
+
+# Step `k` of a history.
+#must_use
+fn dravya_thermal_step(history: *DravyaBuf, k): *DravyaThermalStep {
+    return history.ptr + k * sizeof(DravyaThermalStep);
+}
+
+# Appends the state of the grid after `step` steps of dt.
+#must_use
+fn _dravya_thermal_record(m: *DravyaMaterial, g: *UsGrid1D, reference: f64, dt: f64, step, history: *DravyaBuf): i64 {
+    var s: DravyaThermalStep;
+    var k = 0;
+    while (k < 3) {
+        dravya_buf_init(_dravya_list(&s, k), 0);
+        k = k + 1;
+    }
+    var n = us_grid1d_len(g);
+    var e = DRAVYA_ERR_NONE;
+    var i = 0;
+    while (i < n && e == DRAVYA_ERR_NONE) {
+        var t: f64 = us_grid1d_node(g, i);
+        var x: f64 = _dravya_held_at(m, t, reference, DRAVYA_THERMAL_BIAXIAL);
+        var vm: f64 = f64_abs(x);
+        e = _dravya_buf_append(_dravya_list(&s, 0), &t, 1, 8) | _dravya_buf_append(_dravya_list(&s, 1), &vm, 1, 8)
+        | _dravya_buf_append(_dravya_list(&s, 2), &x, 1, 8);
+        i = i + 1;
+    }
+    s.first_yield_node = dravya_find_thermal_yield_1d(m, g, reference);
+    s.any_yielded = s.first_yield_node >= 0;
+    s.time = _dravya_steps_time(dt, step);
+    if (e == DRAVYA_ERR_NONE) { e = _dravya_buf_append(history, &s, 1, sizeof(DravyaThermalStep)); }
+    if (e != DRAVYA_ERR_NONE) { _dravya_thermal_step_drop(&s); }
+    return e;
+}
+
+# The time after `step` steps of dt.
+#must_use
+fn _dravya_steps_time(dt: f64, step): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_drx_muli(&w, _drx_f(&w, dt), step));
+}
+
+# Takes the grid through `n_steps` steps of dt seconds by ushma's Crank-Nicolson, and appends its state after every
+# `record_interval` of them, and after the last, to `history`, a buffer of DravyaThermalStep. An interval below 1 is 1.
+# The time of a state is its number of steps times dt, rounded once. A dt that is not finite and above 0 takes no step;
+# a step that ushma refuses ends the run with what is recorded so far. Both are warned of. DRAVYA_ERR_OUT_OF_MEMORY
+# leaves `history` as it was, but the grid where it had come to.
+#must_use
+fn dravya_transient_thermal_stress_1d(m: *DravyaMaterial, g: *UsGrid1D, reference: f64, dt: f64, n_steps,
+  record_interval,
+  history: *DravyaBuf): i64 {
+    if (!(dt > 0.0) || f64_is_finite(load64(&dt)) == 0) {
+        _dravya_warn("thermal: transient_thermal_stress_1d: invalid dt={}, no steps taken", dt, 0.0);
+        return DRAVYA_ERR_NONE;
+    }
+    if (record_interval < 1) { record_interval = 1; }
+    var before = history.len;
+    var e = DRAVYA_ERR_NONE;
+    var step = 1;
+    while (step <= n_steps && e == DRAVYA_ERR_NONE) {
+        var t, v = us_grid1d_step_crank_nicolson(g, dt);
+        if (is_ok(t) == 0) {
+            _dravya_warn("thermal: transient_thermal_stress_1d: step {} failed, stopping", f64_from(step - 1), 0.0);
+            return DRAVYA_ERR_NONE;
+        }
+        if (step % record_interval == 0 || step == n_steps) {
+            e = _dravya_thermal_record(m, g, reference, dt, step, history);
+        }
+        step = step + 1;
+    }
+    while (e != DRAVYA_ERR_NONE && history.len > before) {
+        history.len = history.len - 1;
+        _dravya_thermal_step_drop(history.ptr + history.len * sizeof(DravyaThermalStep));
+    }
+    return e;
+}
+
+# Appends list `k` of each step at a node to `out`, a buffer of f64s. A step without that node is passed over.
+#must_use
+fn _dravya_node_history(history: *DravyaBuf, node, k, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = DRAVYA_ERR_NONE;
+    var i = 0;
+    while (i < history.len) {
+        var l: *DravyaBuf = _dravya_list(history.ptr + i * sizeof(DravyaThermalStep), k);
+        if (node >= 0 && node < l.len) { e = e | _dravya_buf_append(out, l.ptr + 8 * node, 1, 8); }
+        i = i + 1;
+    }
+    if (e != DRAVYA_ERR_NONE) { out.len = before; }
+    return e;
+}
+
+# Appends the von Mises stress at a node at each step to `out`, a buffer of f64s. DRAVYA_ERR_OUT_OF_MEMORY leaves `out`
+# as it was.
+#must_use
+fn dravya_node_stress_history(history: *DravyaBuf, node, out: *DravyaBuf): i64 {
+    return _dravya_node_history(history, node, 1, out);
+}
+
+# The fatigue damage a history does at a node, into `out`: its signed stress is counted by the rainflow method, each
+# cycle's life is Basquin's for half its range, and Miner's rule sums them. 1 or more means failure. The coefficient and
+# the exponent are dravya_basquin_cycles', for cycles. The mean stress is not corrected for. Returns DRAVYA_ERR_NONE or
+# DRAVYA_ERR_OUT_OF_MEMORY.
+#must_use
+fn dravya_thermal_fatigue_damage(history: *DravyaBuf, node, coefficient: f64, exponent: f64, out: *f64): i64 {
+    var stress: DravyaBuf;
+    var turning: DravyaBuf;
+    var cycles: DravyaBuf;
+    dravya_buf_init(&stress, 0);
+    dravya_buf_init(&turning, 0);
+    dravya_buf_init(&cycles, 0);
+    var e = _dravya_node_history(history, node, 2, &stress);
+    if (e == DRAVYA_ERR_NONE) { e = dravya_extract_turning_points(stress.ptr, stress.len, &turning); }
+    if (e == DRAVYA_ERR_NONE) { e = _dravya_rainflow(turning.ptr, turning.len, 0, 1, &cycles); }
+    if (e == DRAVYA_ERR_NONE) { out[0] = _dravya_cycles_damage(&cycles, coefficient, exponent); }
+    dravya_buf_drop(&stress);
+    dravya_buf_drop(&turning);
+    dravya_buf_drop(&cycles);
+    return e;
+}
+
+# The sum of count / N over raw cycles: count (|a - b| / (2 A))^(-1 / b), rounded once. As Miner's rule takes the lives
+# that dravya_basquin_cycles gives, a range of 0 does nothing, and a coefficient or an exponent of 0 fails at once.
+#must_use
+fn _dravya_cycles_damage(cycles: *DravyaBuf, coefficient: f64, exponent: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var rate = _drx_i(&w, 0);
+    if (exponent != 0.0) { rate = _drx_div(&w, _drx_i(&w, -1), _drx_f(&w, exponent)); }
+    var twice = _drx_scale(&w, _drx_f(&w, coefficient), 1);
+    var mark = _drx_mark(&w);
+    var sum = _drx_i(&w, 0);
+    var c: *f64 = _dravya_buf_cells(cycles);
+    var i = 0;
+    while (i < cycles.len) {
+        var range: *DrX = _drx_abs(&w, _drx_gap(&w, c[3 * i], c[3 * i + 1]));
+        if (range.cls != _DRX_ZERO) {
+            var d = _drx_special(&w, _DRX_INF, 0);
+            if (coefficient != 0.0 && exponent != 0.0) { d = _drx_pow(&w, _drx_div(&w, range, twice), rate); }
+            sum = _drx_keep(&w, mark, _drx_add(&w, sum, _drx_mulf(&w, d, c[3 * i + 2])));
+        }
+        i = i + 1;
+    }
+    return _drx_out(sum);
+}
+
+# The time (s) of the first step at which some node had yielded, into `out`. Returns 1, or 0 with `out` as it was when
+# none did.
+#must_use
+fn dravya_time_to_yield(history: *DravyaBuf, out: *f64): i64 {
+    var i = 0;
+    while (i < history.len) {
+        var s: *DravyaThermalStep = dravya_thermal_step(history, i);
+        if (s.any_yielded == 1) {
+            out[0] = s.time;
+            return 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# The greatest von Mises stress of any node at any step, or 0 for an empty history.
+#must_use
+fn dravya_peak_thermal_stress(history: *DravyaBuf): f64 {
+    var most: f64 = 0.0;
+    var i = 0;
+    while (i < history.len) {
+        var l: *DravyaBuf = _dravya_list(history.ptr + i * sizeof(DravyaThermalStep), 1);
+        var x: *f64 = _dravya_buf_cells(l);
+        var k = 0;
+        while (k < l.len) {
+            if (x[k] > most) { most = x[k]; }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return most;
+}

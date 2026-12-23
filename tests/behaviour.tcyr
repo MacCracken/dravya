@@ -1,0 +1,459 @@
+# behaviour.tcyr — what the proved values do not say: refusals and their texts, displays, records that own memory, and
+# the relations between functions that the laws of mechanics ask for.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "tests/say.cyr"
+
+var inf: f64 = 0x7FF0000000000000;
+
+fn errors(): i64 {
+    test_group("errors");
+    var err: DravyaError;
+    dravya_error_init(&err);
+    tells(&err, "no error");
+    _dravya_bad(&err, "angle", 7.0, "must be below 1");
+    tells(&err, "invalid parameter: angle = 7 (must be below 1)");
+    _dravya_by_zero(&err, "bulk_modulus: 1 - 2v = 0");
+    tells(&err, "division by zero: bulk_modulus: 1 - 2v = 0");
+    _dravya_fail(&err, DRAVYA_ERR_SOLVER_NO_CONVERGENCE, "ramberg_osgood_stress", 0.0, "");
+    err.count = 100;
+    tells(&err, "solver did not converge: ramberg_osgood_stress after 100 iterations");
+    _dravya_fail(&err, DRAVYA_ERR_INVALID_STRESS, "too much", 0.0, "");
+    tells(&err, "invalid stress: too much");
+    _dravya_fail(&err, DRAVYA_ERR_OUT_OF_MEMORY, "", 0.0, "");
+    tells(&err, "out of memory");
+    _dravya_fail(&err, 99, "", 0.0, "");
+    tells(&err, "unknown error");
+    assert_eq(streq(dravya_error_name(DRAVYA_ERR_INVALID_MATERIAL), "InvalidMaterial"), 1, "a name");
+    assert_eq(streq(dravya_error_name(DRAVYA_ERR_DESERIALIZE), "Deserialize"), 1, "the last name");
+    assert_eq(streq(dravya_error_name(-1), "Unknown"), 1, "no name");
+    assert_eq(_dravya_bad(0, "x", 1.0, "y"), DRAVYA_ERR_INVALID_PARAMETER, "a caller that asks for no text");
+    return 0;
+}
+
+fn elasticity(): i64 {
+    test_group("try functions");
+    var err: DravyaError;
+    dravya_error_init(&err);
+    var out: f64[1];
+    out[0] = 5.0;
+    assert_eq(dravya_try_bulk_modulus(200000000000.0, 0.5, &out, &err), DRAVYA_ERR_DIVISION_BY_ZERO, "incompressible");
+    same(out[0], 5.0, "a refusal leaves the output");
+    assert_eq(dravya_try_shear_modulus(200000000000.0, -1.0, &out, &err), DRAVYA_ERR_DIVISION_BY_ZERO, "nu = -1");
+    assert_eq(dravya_try_strain_from_stress(0.0, 1.0, &out, &err), DRAVYA_ERR_DIVISION_BY_ZERO, "E = 0");
+    assert_eq(dravya_try_engineering_strain(0.0, 1.0, &out, &err), DRAVYA_ERR_DIVISION_BY_ZERO, "no length");
+    assert_eq(dravya_try_true_strain(-1.0, 1.0, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "a length below 0");
+    assert_eq(dravya_try_true_strain(1.0, -1.0, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "deformed below 0");
+    same(out[0], 5.0, "and none of them touched it");
+    assert_eq(dravya_try_bulk_modulus(3.0, 0.0, &out, &err), DRAVYA_ERR_NONE, "a good one");
+    same(out[0], 1.0, "K = E / 3 at nu = 0");
+    # Not degenerate, though 1.2.1's guard of 1e-12 took it for that.
+    same(dravya_strain_from_stress(0.0000000000001, 1.0), 10000000000000.0, "a very soft solid");
+    return 0;
+}
+
+fn tensors(): i64 {
+    test_group("tensors");
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    var s: DravyaStress;
+    var t: DravyaStress;
+    dravya_stress_new(&s, 100000000.0, -50000000.0, 0.0, 1.5, 0.00012, 7.0);
+    assert_eq(dravya_stress_display(&s, &b), DRAVYA_ERR_NONE, "stress");
+    says(&b, "[σxx=1.000e8, σyy=-5.000e7, σzz=0.000e0, τxy=1.500e0, τyz=1.200e-4, τxz=7.000e0]",
+      "a stress's text");
+    var e: DravyaStrain;
+    dravya_strain_new(&e, 0.001, 0.0, 0.0, 0.0, 0.0, 0.002);
+    assert_eq(dravya_strain_display(&e, &b), DRAVYA_ERR_NONE, "strain");
+    says(&b, "[εxx=1.000e-3, εyy=0.000e0, εzz=0.000e0, γxy=0.000e0, γyz=0.000e0, γxz=2.000e-3]",
+      "a strain's text");
+    dravya_buf_drop(&b);
+
+    # A stress is its deviator and its mean.
+    dravya_stress_new(&s, 3.0, 5.0, 7.0, 1.0, 2.0, 4.0);
+    var d: DravyaStress;
+    dravya_stress_deviatoric(&s, &d);
+    dravya_stress_hydrostatic_state(&t, dravya_stress_hydrostatic(&s));
+    dravya_stress_add(&d, &t, &t);
+    assert_eq(dravya_stress_eq(&s, &t), 1, "deviator + mean");
+    same(dravya_stress_i1(&d), 0.0, "a deviator has no trace");
+    # Turning the axes changes no principal stress: a pure shear is a tension and a compression.
+    dravya_stress_pure_shear(&s, 40.0);
+    var p: f64[3];
+    dravya_stress_principal_stresses(&s, &p);
+    same(p[0], 40.0, "s1 of pure shear");
+    same(p[1], 0.0, "s2");
+    same(p[2], -40.0, "s3");
+    same(dravya_stress_max_shear(&s), 40.0, "its greatest shear");
+    # One axis pulled to exactly yield has yielded, by either criterion.
+    dravya_stress_uniaxial(&s, 250000000.0);
+    assert_eq(dravya_von_mises_check(&s, 250000000.0), 1, "von Mises at yield");
+    assert_eq(dravya_tresca_check(&s, 250000000.0), 1, "Tresca at yield");
+    assert_eq(dravya_tresca_check(&s, 250000000.00000003), 0, "and one unit above it not");
+    same(dravya_safety_factor_tresca(&s, 250000000.0), 1.0, "a factor of 1");
+    dravya_stress_zero(&s);
+    same(dravya_safety_factor(&s, 1.0), inf, "no stress, no limit");
+    return 0;
+}
+
+fn materials(): i64 {
+    test_group("materials");
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    var err: DravyaError;
+    var m: DravyaMaterial;
+    var c: DravyaMaterial;
+    dravya_material_steel(&m);
+    assert_eq(dravya_material_display(&m, &b), DRAVYA_ERR_NONE, "text");
+    says(&b, "Steel: E=200.0 GPa, v=0.30, σ_y=250 MPa, ρ=7850 kg/m³", "a material's text");
+    assert_eq(dravya_material_clone(&m, &c), DRAVYA_ERR_NONE, "clone");
+    assert_eq(dravya_material_eq(&m, &c), 1, "a clone is equal");
+    assert_neq(m.name, c.name, "with a name of its own");
+    c.density = 7851.0;
+    assert_eq(dravya_material_eq(&m, &c), 0, "until it is changed");
+    dravya_material_drop(&c);
+
+    # What dravya_material_new refuses, and that it leaves the material alone.
+    var ok = dravya_material_new(&c, "X", 100000000000.0, 0.3, 200000000.0, 400000000.0, 5000.0, 0.00001, &err);
+    assert_eq(ok, DRAVYA_ERR_NONE, "a good material");
+    assert_eq(dravya_material_new(&c, "Y", -1.0, 0.3, 2.0, 4.0, 5.0, 0.0, &err), DRAVYA_ERR_INVALID_PARAMETER, "E < 0");
+    tells(&err, "invalid parameter: youngs_modulus = -1 (must be positive and finite)");
+    assert_eq(dravya_material_new(&c, "Y", 1.0, 0.6, 2.0, 4.0, 5.0, 0.0, &err), DRAVYA_ERR_INVALID_PARAMETER,
+      "nu > 0.5");
+    assert_eq(dravya_material_new(&c, "Y", 1.0, -1.0, 2.0, 4.0, 5.0, 0.0, &err), DRAVYA_ERR_INVALID_PARAMETER,
+      "nu = -1");
+    assert_eq(dravya_material_new(&c, "Y", 1.0, 0.3, 4.0, 2.0, 5.0, 0.0, &err), DRAVYA_ERR_INVALID_PARAMETER,
+      "UTS < yield");
+    assert_eq(dravya_material_new(&c, "Y", 1.0, 0.3, 2.0, 4.0, 0.0, 0.0, &err), DRAVYA_ERR_INVALID_PARAMETER,
+      "no mass");
+    assert_eq(dravya_material_new(&c, "Y", F64_NAN, 0.3, 2.0, 4.0, 5.0, 0.0, &err), DRAVYA_ERR_INVALID_PARAMETER,
+      "NaN");
+    assert_eq(dravya_material_new(&c, "Y", 1.0, 0.3, 2.0, 4.0, 5.0, inf, 0), DRAVYA_ERR_INVALID_PARAMETER, "infinity");
+    assert_eq(streq(c.name, "X"), 1, "a refusal leaves it");
+    assert_eq(dravya_material_new(&c, "Z", 1.0, 0.3, 0.0, 0.0, 5.0, 0.0, &err), DRAVYA_ERR_NONE,
+      "no strength is allowed");
+
+    # Every preset passes the checks.
+    var makers: i64[13];
+    makers[0] = &dravya_material_steel;
+    makers[1] = &dravya_material_aluminum;
+    makers[2] = &dravya_material_copper;
+    makers[3] = &dravya_material_titanium;
+    makers[4] = &dravya_material_glass;
+    makers[5] = &dravya_material_rubber;
+    makers[6] = &dravya_material_concrete;
+    makers[7] = &dravya_material_wood_oak;
+    makers[8] = &dravya_material_carbon_fiber;
+    makers[9] = &dravya_material_stainless_steel_304;
+    makers[10] = &dravya_material_cast_iron;
+    makers[11] = &dravya_material_brass;
+    makers[12] = &dravya_material_hdpe;
+    var k = 0;
+    while (k < 13) {
+        fncall1(makers[k], &m);
+        assert_eq(dravya_material_new(&c, m.name, m.youngs_modulus, m.poisson_ratio, m.yield_strength,
+            m.ultimate_tensile_strength, m.density, m.thermal_expansion, &err), DRAVYA_ERR_NONE, m.name);
+        k = k + 1;
+    }
+    dravya_buf_drop(&b);
+    return 0;
+}
+
+fn tables(): i64 {
+    test_group("materials over temperature");
+    var err: DravyaError;
+    var hot: DravyaMaterial;
+    dravya_material_steel(&hot);
+    hot.youngs_modulus = 150000000000.0;
+    var temps: f64[3];
+    var mats: i64[27];
+    temps[0] = 800.0;
+    temps[1] = 293.0;
+    temps[2] = 293.0;
+    memcpy(&mats, &hot, 72);
+    dravya_material_steel(&mats + 72);
+    memcpy(&mats + 144, &hot, 72);
+    var t: DravyaTempMaterial;
+    var c: DravyaTempMaterial;
+    var m: DravyaMaterial;
+    assert_eq(dravya_temp_material_new(&t, "Steel", &temps, &mats, 2, &err), DRAVYA_ERR_NONE, "two points");
+    var low, high = dravya_temp_material_range(&t);
+    same(low, 293.0, "sorted: the lowest");
+    same(high, 800.0, "and the highest");
+    assert_eq(dravya_temp_material_at(&t, 546.5, &m), DRAVYA_ERR_NONE, "in the middle");
+    same(m.youngs_modulus, 175000000000.0, "half way");
+    same(m.density, 7850.0, "what does not change");
+    dravya_material_drop(&m);
+    assert_eq(dravya_temp_material_at(&t, 10.0, &m), DRAVYA_ERR_NONE, "colder than the table");
+    same(m.youngs_modulus, 200000000000.0, "its first point");
+    dravya_material_drop(&m);
+    assert_eq(dravya_temp_material_at(&t, F64_NAN, &m), DRAVYA_ERR_NONE, "no temperature");
+    same(m.youngs_modulus, 150000000000.0, "the hottest point");
+    dravya_material_drop(&m);
+    assert_eq(dravya_temp_material_clone(&t, &c), DRAVYA_ERR_NONE, "a clone");
+    dravya_temp_material_drop(&t);
+    assert_eq(dravya_temp_material_at(&c, 800.0, &m), DRAVYA_ERR_NONE, "outlives the first");
+    same(m.youngs_modulus, 150000000000.0, "and holds the same");
+    dravya_material_drop(&m);
+    dravya_temp_material_drop(&c);
+
+    assert_eq(dravya_temp_material_new(&t, "Twice", &temps, &mats, 3, &err), DRAVYA_ERR_NONE,
+      "a temperature given twice");
+    dravya_temp_material_drop(&t);
+    assert_eq(dravya_temp_material_new(&t, "None", &temps, &mats, 0, &err), DRAVYA_ERR_INVALID_MATERIAL, "no point");
+    tells(&err, "invalid material: at least one temperature point required");
+    temps[1] = F64_NAN;
+    assert_eq(dravya_temp_material_new(&t, "NaN", &temps, &mats, 2, &err), DRAVYA_ERR_INVALID_PARAMETER, "NaN");
+    tells(&err, "invalid parameter: temperature = NaN (must be finite)");
+    return 0;
+}
+
+fn plasticity(): i64 {
+    test_group("hardening");
+    # Loaded into the plastic range, held, and let go: only the first of these flows.
+    var s: DravyaIsotropicHardening;
+    var held: DravyaIsotropicHardening;
+    dravya_isotropic_hardening_new(&s, 250000000.0, 10000000000.0);
+    var x: f64 = dravya_isotropic_hardening_apply_uniaxial(&s, 200000000000.0, 0.004, &held);
+    assert_gt(held.plastic_strain > 0.0, 0, "it flows");
+    same(dravya_isotropic_hardening_current_yield(&s), 250000000.0, "the state given is not changed");
+    var again: DravyaIsotropicHardening;
+    var y: f64 = dravya_isotropic_hardening_apply_uniaxial(&held, 200000000000.0, 0.004, &again);
+    assert_eq(f64_abs(x - y) <= 0.0000001, 1, "the same strain again, the same stress");
+    dravya_isotropic_hardening_apply_uniaxial(&held, 200000000000.0, 0.0035, &again);
+    assert_eq(dravya_isotropic_hardening_eq(&held, &again), 1, "letting go is elastic");
+
+    # Bauschinger: turned round, kinematic hardening yields before isotropic hardening does.
+    var k: DravyaKinematicHardening;
+    var kin: DravyaKinematicHardening;
+    dravya_kinematic_hardening_new(&k, 250000000.0, 10000000000.0);
+    dravya_kinematic_hardening_apply_uniaxial(&k, 200000000000.0, 0.01, &kin);
+    dravya_isotropic_hardening_apply_uniaxial(&s, 200000000000.0, 0.01, &held);
+    var back: DravyaKinematicHardening;
+    var xk: f64 = dravya_kinematic_hardening_apply_uniaxial(&kin, 200000000000.0, 0.007, &back);
+    var xi: f64 = dravya_isotropic_hardening_apply_uniaxial(&held, 200000000000.0, 0.007, &again);
+    assert_eq(dravya_kinematic_hardening_eq(&back, &kin), 0, "kinematic: it flows back");
+    assert_eq(dravya_isotropic_hardening_eq(&again, &held), 1, "isotropic: moved state read back");
+    assert_eq(f64_abs(xk) < f64_abs(xi), 1, "so it holds less");
+
+    # Combined hardening with one of its moduli 0 is the other kind.
+    var c: DravyaCombinedHardening;
+    var to: DravyaCombinedHardening;
+    dravya_combined_hardening_new(&c, 250000000.0, 0.0, 10000000000.0);
+    same(dravya_combined_hardening_apply_uniaxial(&c, 200000000000.0, 0.01, &to),
+      dravya_kinematic_hardening_apply_uniaxial(&k, 200000000000.0, 0.01, &kin), "without the isotropic part");
+    dravya_combined_hardening_new(&c, 250000000.0, 10000000000.0, 0.0);
+    same(dravya_combined_hardening_apply_uniaxial(&c, 200000000000.0, 0.01, &to),
+      dravya_isotropic_hardening_apply_uniaxial(&s, 200000000000.0, 0.01, &held), "without the kinematic part");
+
+    test_group("laws of stress and strain");
+    var err: DravyaError;
+    var out: f64[2];
+    out[0] = 5.0;
+    out[1] = 6.0;
+    assert_eq(dravya_ramberg_osgood_stress(0.0, 1.0, 5.0, 0.01, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "E = 0");
+    assert_eq(dravya_ramberg_osgood_stress(1.0, 1.0, 5.0, F64_NAN, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "NaN");
+    assert_eq(dravya_neuber_ramberg_osgood(2.0, 1.0, -1.0, 1.0, 5.0, &out, &out + 8, &err),
+      DRAVYA_ERR_INVALID_PARAMETER,
+      "Neuber with E < 0");
+    same(out[0], 5.0, "refusals leave the outputs");
+    same(out[1], 6.0, "both of them");
+    # At the root of a notch the stress and the strain are above the nominal ones and still multiply to Neuber's
+    # constant.
+    var e = dravya_neuber_ramberg_osgood(2.5, 200000000.0, 200000000000.0, 1000000000.0, 10.0, &out, &out + 8, &err);
+    assert_eq(e, DRAVYA_ERR_NONE, "Neuber");
+    assert_eq(out[0] > 200000000.0 && out[0] < 500000000.0, 1, "between S and Kt S");
+    var ratio: f64 = out[0] * out[1] / dravya_neuber_product(2.5, 200000000.0, 200000000000.0);
+    assert_eq(f64_abs(ratio - 1.0) < 0.000000000000001, 1, "on Neuber's hyperbola");
+    assert_eq(f64_abs(dravya_ramberg_osgood_strain(200000000000.0, 1000000000.0, 10.0,
+          out[0]) / out[1] - 1.0) < 0.000000000000005,
+      1, "and on the curve");
+    var x2, flows = dravya_elastic_perfectly_plastic(200000000000.0, 250000000.0, F64_NAN);
+    assert_eq(flows, 0, "a NaN has not yielded");
+
+    # An isotropic solid is an orthotropic one with equal constants.
+    var o: DravyaOrthotropic3D;
+    var a: f64[36];
+    var b: f64[36];
+    dravya_orthotropic_from_isotropic(&o, 200000000000.0, 0.25);
+    dravya_orthotropic_stiffness_matrix(&o, &a);
+    dravya_stiffness_matrix(200000000000.0, 0.25, &b);
+    assert_eq(_dravya_cells_eq(&a, &b, 36), 1, "the same stiffness");
+    # One that would give energy out is no solid, though 1.2.1 took this one.
+    o.nu12 = 2.0;
+    o.nu23 = 2.0;
+    o.nu13 = -2.0;
+    dravya_orthotropic_stiffness_matrix(&o, &a);
+    var k0 = 0;
+    var sum = 0;
+    while (k0 < 36) {
+        if (a[k0] != 0.0) { sum = sum + 1; }
+        k0 = k0 + 1;
+    }
+    assert_eq(sum, 0, "a solid that cannot be is all zeros");
+    return 0;
+}
+
+# The cycles of `b` with this range: how many, halves counted as 0.5.
+fn cycles_of(b: *DravyaBuf, range: f64): f64 {
+    var n: f64 = 0.0;
+    var k = 0;
+    while (k < b.len) {
+        if (cell(b.ptr, 3 * k) == range) { n = n + cell(b.ptr, 3 * k + 2); }
+        k = k + 1;
+    }
+    return n;
+}
+
+fn fatigue(): i64 {
+    test_group("fatigue");
+    # The worked example of ASTM E1049-85, figure 6: A -2, B 1, C -3, D 5, E -1, F 3, G -4, H 4, I -2.
+    var p: f64[9];
+    p[0] = -2.0;
+    p[1] = 1.0;
+    p[2] = -3.0;
+    p[3] = 5.0;
+    p[4] = -1.0;
+    p[5] = 3.0;
+    p[6] = -4.0;
+    p[7] = 4.0;
+    p[8] = -2.0;
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    assert_eq(dravya_rainflow_count(&p, 9, &b), DRAVYA_ERR_NONE, "E1049");
+    same(cycles_of(&b, 3.0), 0.5, "range 3");
+    same(cycles_of(&b, 4.0), 1.5, "range 4");
+    same(cycles_of(&b, 6.0), 0.5, "range 6");
+    same(cycles_of(&b, 8.0), 1.0, "range 8");
+    same(cycles_of(&b, 9.0), 0.5, "range 9");
+    same(cycles_of(&b, 10.0), 0.0, "range 10 is no range of it");
+    b.len = 0;
+    # Repeated for ever it has whole cycles only: ranges 3, 4, 7 and 9 once (E1049-85, figure 7's rules).
+    assert_eq(dravya_rainflow_count_periodic(&p, 9, &b), DRAVYA_ERR_NONE, "a repeating history");
+    same(cycles_of(&b, 9.0), 1.0, "its widest range");
+    var k = 0;
+    while (k < b.len) {
+        same(cell(b.ptr, 3 * k + 2), 1.0, "a whole cycle");
+        k = k + 1;
+    }
+    b.len = 0;
+    assert_eq(dravya_rainflow_count(&p, 1, &b), DRAVYA_ERR_NONE, "one point");
+    assert_eq(b.len, 0, "is no cycle");
+    var out: f64[1];
+    out[0] = 5.0;
+    assert_eq(dravya_sn_interpolate(&p, 0, 1.0, &out), 0, "an empty table");
+    same(out[0], 5.0, "leaves the output");
+    # What does not fit is refused, and what was there stays.
+    var none: Empty;
+    empty_allocator(&none);
+    var full: DravyaBuf;
+    dravya_buf_init(&full, &none);
+    assert_eq(dravya_rainflow_count(&p, 9, &full), DRAVYA_ERR_OUT_OF_MEMORY, "no memory");
+    assert_eq(full.len, 0, "nothing written");
+    assert_eq(dravya_extract_turning_points(&p, 9, &full), DRAVYA_ERR_OUT_OF_MEMORY, "nor here");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    assert_eq(dravya_material_display(&m, &full), DRAVYA_ERR_OUT_OF_MEMORY, "nor for a text");
+    dravya_buf_drop(&b);
+    return 0;
+}
+
+fn laminates(): i64 {
+    test_group("laminates");
+    var err: DravyaError;
+    var l: DravyaLamina;
+    dravya_lamina_carbon_epoxy(&l);
+    assert_eq(dravya_lamina_validate(&l, &err), DRAVYA_ERR_NONE, "T300/BSL914C");
+    l.nu12 = 4.0;
+    assert_eq(dravya_lamina_validate(&l, &err), DRAVYA_ERR_INVALID_PARAMETER, "a nu12 that cannot be");
+    dravya_lamina_glass_epoxy(&l);
+    l.yt = 0.0;
+    assert_eq(dravya_lamina_validate(&l, &err), DRAVYA_ERR_INVALID_PARAMETER, "no strength");
+    dravya_lamina_carbon_epoxy(&l);
+
+    # [0/90/90/0] bends and stretches apart: B is exactly 0.
+    var plies: i64[44];
+    var right: f64 = 1.5707963267948966;
+    dravya_ply_new(&plies, &l, 0.0, 0.000125);
+    dravya_ply_new(&plies + 88, &l, right, 0.000125);
+    dravya_ply_new(&plies + 176, &l, right, 0.000125);
+    dravya_ply_new(&plies + 264, &l, 0.0, 0.000125);
+    var abd: f64[27];
+    var inverse: f64[27];
+    dravya_abd_matrix(&plies, 4, &abd);
+    var k = 9;
+    while (k < 18) {
+        same(abd[k], 0.0, "B of a symmetric laminate");
+        k = k + 1;
+    }
+    assert_eq(dravya_abd_inverse(&abd, &inverse), 1, "it has an inverse");
+    dravya_abd_matrix(&plies, 0, &abd);
+    assert_eq(dravya_abd_inverse(&abd, &inverse), 0, "no plies, no inverse");
+
+    # A unidirectional ply pulled along its fibres fails in them when the stress is their strength.
+    var forces: f64[3];
+    var moments: f64[3];
+    forces[0] = 1499.0 * 1000000.0 * 0.0005;
+    forces[1] = 0.0;
+    forces[2] = 0.0;
+    moments[0] = 0.0;
+    moments[1] = 0.0;
+    moments[2] = 0.0;
+    k = 0;
+    while (k < 4) {
+        dravya_ply_new(&plies + 88 * k, &l, 0.0, 0.000125);
+        k = k + 1;
+    }
+    var d: DravyaDegradationFactors;
+    dravya_degradation_factors_default(&d);
+    var r: DravyaProgressiveFailureResult;
+    var q: DravyaProgressiveFailureResult;
+    assert_eq(dravya_progressive_failure(&plies, 4, &forces, &d, 20, &r), DRAVYA_ERR_NONE, "just below");
+    assert_eq(r.converged, 1, "it holds");
+    assert_eq(r.collapsed, 0, "whole");
+    assert_eq(r.iterations, 1, "at once");
+    forces[0] = 1501.0 * 1000000.0 * 0.0005;
+    assert_eq(dravya_progressive_failure(&plies, 4, &forces, &d, 20, &q), DRAVYA_ERR_NONE, "just above");
+    assert_eq(q.collapsed, 1, "it does not");
+    assert_eq(dravya_progressive_failure_result_eq(&r, &r), 1, "a result equals itself");
+    assert_eq(dravya_progressive_failure_result_eq(&r, &q), 0, "and not the other");
+    dravya_progressive_failure_result_drop(&r);
+    dravya_progressive_failure_result_drop(&q);
+    assert_eq(dravya_progressive_failure(&plies, 4, &forces, &d, 0, &q), DRAVYA_ERR_NONE, "no pass allowed");
+    assert_eq(q.converged, 0, "nothing said");
+    dravya_progressive_failure_result_drop(&q);
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    errors();
+    elasticity();
+    tensors();
+    materials();
+    tables();
+    plasticity();
+    fatigue();
+    laminates();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

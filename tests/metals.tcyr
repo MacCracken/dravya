@@ -1,0 +1,31 @@
+# metals.tcyr — material, constitutive, fatigue, fracture and bridge against their proved values.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "tests/truth_core.cyr"
+include "tests/truth_metals.cyr"
+
+fn main() {
+    alloc_init();
+    test_group("the proved values");
+    assert_gt(truth_file("tests/golden/metals.txt", &metals_find), 7000, "rows");
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

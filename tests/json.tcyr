@@ -1,0 +1,343 @@
+# json.tcyr — the JSON of every type: the text serde_json writes for 1.2.1's, reading it back, and what is refused.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+include "tests/say.cyr"
+
+var out: *DravyaBuf = 0;
+var err: *DravyaError = 0;
+var inf: f64 = 0x7FF0000000000000;
+
+# Asserts that `to` writes the record at `rec` as `text`, that `from` reads that text into the record at `other`, and
+# that `eq` finds the two equal. The caller drops `other`.
+fn there_and_back(rec, other, to, from, eq, text: cstring): i64 {
+    assert_eq(fncall2(to, rec, out), DRAVYA_ERR_NONE, "writes");
+    says(out, text, text);
+    assert_eq(fncall4(from, other, text, strlen(text), err), DRAVYA_ERR_NONE, "reads");
+    assert_eq(fncall2(eq, rec, other), 1, "the same");
+    return 0;
+}
+
+# Asserts that `from` refuses `text` with this error, and leaves the record at `rec`, of `size` bytes, as it was.
+fn refuses(rec, size, from, text: cstring, want: cstring): i64 {
+    var before: i64[32];
+    memcpy(&before, rec, size);
+    assert_eq(fncall4(from, rec, text, strlen(text), err), DRAVYA_ERR_DESERIALIZE, text);
+    tells(err, want);
+    assert_eq(memeq(&before, rec, size), 1, "left as it was");
+    return 0;
+}
+
+fn numbers(): i64 {
+    test_group("records of numbers");
+    var a: f64[11];
+    var b: f64[11];
+    dravya_stress_new(&a, 100000000.0, -50000000.5, 0.0, 0.1, huge(), 0.000001);
+    there_and_back(&a, &b, &dravya_stress_to_json, &dravya_stress_from_json, &dravya_stress_eq,
+      "{\"components\":[100000000.0,-50000000.5,0.0,0.1,1e+300,1e-6]}");
+    dravya_strain_new(&a, 0.001, 0.0, 0.0, 0.0, 0.0, 0.3333333333333333);
+    there_and_back(&a, &b, &dravya_strain_to_json, &dravya_strain_from_json, &dravya_strain_eq,
+      "{\"components\":[0.001,0.0,0.0,0.0,0.0,0.3333333333333333]}");
+    dravya_isotropic_hardening_new(&a, 250000000.0, 10000000000.0);
+    there_and_back(&a, &b, &dravya_isotropic_hardening_to_json, &dravya_isotropic_hardening_from_json,
+      &dravya_isotropic_hardening_eq,
+      "{\"initial_yield\":250000000.0,\"hardening_modulus\":10000000000.0,\"accumulated_plastic_strain\":0.0,"
+      + "\"plastic_strain\":0.0}");
+    dravya_kinematic_hardening_new(&a, 250000000.0, 10000000000.0);
+    there_and_back(&a, &b, &dravya_kinematic_hardening_to_json, &dravya_kinematic_hardening_from_json,
+      &dravya_kinematic_hardening_eq,
+      "{\"yield_strength\":250000000.0,\"hardening_modulus\":10000000000.0,\"back_stress\":0.0,"
+      + "\"plastic_strain\":0.0}");
+    dravya_combined_hardening_new(&a, 250000000.0, 1.0, 2.0);
+    there_and_back(&a, &b, &dravya_combined_hardening_to_json, &dravya_combined_hardening_from_json,
+      &dravya_combined_hardening_eq,
+      "{\"initial_yield\":250000000.0,\"iso_modulus\":1.0,\"kin_modulus\":2.0,"
+      + "\"accumulated_plastic_strain\":0.0,\"back_stress\":0.0,\"plastic_strain\":0.0}");
+    dravya_johnson_cook_copper(&a);
+    there_and_back(&a, &b, &dravya_johnson_cook_to_json, &dravya_johnson_cook_from_json, &dravya_johnson_cook_eq,
+      "{\"a\":90000000.0,\"b\":292000000.0,\"n\":0.31,\"c\":0.025,\"m_thermal\":1.09,\"strain_rate_ref\":1.0,"
+      + "\"t_room\":293.0,\"t_melt\":1356.0}");
+    dravya_neo_hookean_from_moduli(&a, 1000000.0, 2000000000.0);
+    there_and_back(&a, &b, &dravya_neo_hookean_to_json, &dravya_neo_hookean_from_json, &dravya_neo_hookean_eq,
+      "{\"c1\":500000.0,\"d1\":1e-9}");
+    dravya_orthotropic_from_isotropic(&a, 200000000000.0, 0.25);
+    there_and_back(&a, &b, &dravya_orthotropic_to_json, &dravya_orthotropic_from_json, &dravya_orthotropic_eq,
+      "{\"e1\":200000000000.0,\"e2\":200000000000.0,\"e3\":200000000000.0,\"g12\":80000000000.0,"
+      + "\"g23\":80000000000.0,\"g13\":80000000000.0,\"nu12\":0.25,\"nu23\":0.25,\"nu13\":0.25}");
+    dravya_lamina_carbon_epoxy(&a);
+    there_and_back(&a, &b, &dravya_lamina_to_json, &dravya_lamina_from_json, &dravya_lamina_eq,
+      "{\"e1\":138000000000.0,\"e2\":11000000000.0,\"g12\":5500000000.0,\"nu12\":0.28,\"xt\":1500000000.0,"
+      + "\"xc\":900000000.0,\"yt\":27000000.0,\"yc\":200000000.0,\"s12\":80000000.0}");
+    var p: DravyaPly;
+    var q: DravyaPly;
+    dravya_ply_new(&p, &a, 0.5, 0.000125);
+    there_and_back(&p, &q, &dravya_ply_to_json, &dravya_ply_from_json, &dravya_ply_eq,
+      "{\"lamina\":{\"e1\":138000000000.0,\"e2\":11000000000.0,\"g12\":5500000000.0,\"nu12\":0.28,"
+      + "\"xt\":1500000000.0,\"xc\":900000000.0,\"yt\":27000000.0,\"yc\":200000000.0,\"s12\":80000000.0},"
+      + "\"angle\":0.5,\"thickness\":0.000125}");
+    a[0] = 1.0;
+    a[1] = 2.0;
+    a[2] = -3.5;
+    a[3] = 4.0;
+    a[4] = 5.0;
+    there_and_back(&a, &b, &dravya_ply_stress_to_json, &dravya_ply_stress_from_json, &dravya_ply_stress_eq,
+      "{\"sigma1\":1.0,\"sigma2\":2.0,\"tau12\":-3.5}");
+    there_and_back(&a, &b, &dravya_strain_allowables_to_json, &dravya_strain_allowables_from_json,
+      &dravya_strain_allowables_eq, "{\"eps1t\":1.0,\"eps1c\":2.0,\"eps2t\":-3.5,\"eps2c\":4.0,\"gamma12_max\":5.0}");
+    return 0;
+}
+
+# 10^300, which has no short literal.
+fn huge(): f64 {
+    var x: f64 = 0x7E37E43C8800759C;
+    return x;
+}
+
+fn reading(): i64 {
+    test_group("reading");
+    var h: DravyaIsotropicHardening;
+    # By position, in another order, with blanks and a field the type has not, and one of 1.2.0's that lacks the last.
+    var t = "[1,2,3,4]";
+    assert_eq(dravya_isotropic_hardening_from_json(&h, t, strlen(t), err), DRAVYA_ERR_NONE, "an array");
+    same(h.plastic_strain, 4.0, "by position");
+    t = " {\"hardening_modulus\": 2e0, \"more\":[{}], \"accumulated_plastic_strain\":3, \"initial_yield\":-1} ";
+    assert_eq(dravya_isotropic_hardening_from_json(&h, t, strlen(t), err), DRAVYA_ERR_NONE, "any order");
+    same(h.initial_yield, -1.0, "by name");
+    same(h.plastic_strain, 0.0, "0 when it is not there");
+    # Each number is rounded once: these lie next to a half way point.
+    var n: DravyaNeoHookean;
+    t = "{\"c1\":9007199254740993,\"d1\":9007199254740993.0000000000000000001}";
+    assert_eq(dravya_neo_hookean_from_json(&n, t, strlen(t), err), DRAVYA_ERR_NONE, "ties");
+    same(n.c1, 9007199254740992.0, "to even");
+    same(n.d1, 9007199254740994.0, "and just above it up");
+
+    test_group("refusing");
+    var from = &dravya_neo_hookean_from_json;
+    refuses(&n, 16, from, "{\"c1\":1.0}", "deserialize error: d1: missing");
+    refuses(&n, 16, from, "{\"c1\":1.0,\"d1\":null}", "deserialize error: d1: expected a number");
+    refuses(&n, 16, from, "{\"c1\":\"1\",\"d1\":2}", "deserialize error: c1: expected a number");
+    refuses(&n, 16, from, "{\"c1\":1.0,\"d1\":2,\"c1\":1.0}", "deserialize error: c1: given twice");
+    refuses(&n, 16, from, "{\"c1\":1e400,\"d1\":2}", "deserialize error: c1: the number is out of range");
+    refuses(&n, 16, from, "[1,2,3]", "deserialize error: expected an object with the type's fields");
+    refuses(&n, 16, from, "7", "deserialize error: expected an object with the type's fields");
+    assert_eq(dravya_neo_hookean_from_json(&n, "{\"c1\":1.0,", 10, err), DRAVYA_ERR_DESERIALIZE, "cut short");
+    assert_gt(err.count, 0, "and it says where");
+    assert_eq(dravya_neo_hookean_from_json(&n, "", 0, 0), DRAVYA_ERR_DESERIALIZE, "nothing at all");
+    assert_eq(dravya_neo_hookean_from_json(&n, 0, 0, err), DRAVYA_ERR_DESERIALIZE, "no memory to read");
+    var s: DravyaStress;
+    dravya_stress_zero(&s);
+    refuses(&s, 48, &dravya_stress_from_json, "{\"components\":[1,2,3,4,5]}",
+      "deserialize error: components: an array of the wrong length");
+    refuses(&s, 48, &dravya_stress_from_json, "{\"components\":7}", "deserialize error: components: expected an array");
+    # A NaN and an infinity are written as null, which no number is read from.
+    n.c1 = F64_NAN;
+    n.d1 = inf;
+    assert_eq(dravya_neo_hookean_to_json(&n, out), DRAVYA_ERR_NONE, "not a number");
+    says(out, "{\"c1\":null,\"d1\":null}", "null");
+    return 0;
+}
+
+fn materials(): i64 {
+    test_group("materials");
+    var a: DravyaMaterial;
+    var b: DravyaMaterial;
+    dravya_material_steel(&a);
+    a.name = "a \"b\" \\ \t\x01 σ";
+    a.name_len = strlen(a.name);
+    var text = "{\"name\":\"a \\\"b\\\" \\\\ \\t\\u0001 σ\",\"youngs_modulus\":200000000000.0,"
+        + "\"poisson_ratio\":0.3,\"yield_strength\":250000000.0,\"ultimate_tensile_strength\":400000000.0,"
+        + "\"density\":7850.0,\"thermal_expansion\":0.000012}";
+    there_and_back(&a, &b, &dravya_material_to_json, &dravya_material_from_json, &dravya_material_eq, text);
+    dravya_material_drop(&b);
+    dravya_material_steel(&b);
+    refuses(&b, 72, &dravya_material_from_json, "{\"name\":1}", "deserialize error: name: expected a text");
+    refuses(&b, 72, &dravya_material_from_json, "{\"name\":\"x\"}", "deserialize error: youngs_modulus: missing");
+
+    var t: DravyaTempMaterial;
+    var u: DravyaTempMaterial;
+    text = "{\"name\":\"S\",\"points\":[[800.0,{\"name\":\"h\",\"youngs_modulus\":150.0,\"poisson_ratio\":0.25,"
+        + "\"yield_strength\":1.0,\"ultimate_tensile_strength\":2.0,\"density\":3.0,"
+        + "\"thermal_expansion\":0.5}],[300.0,{\"name\":\"c\",\"youngs_modulus\":200.0,\"poisson_ratio\":0.25,"
+        + "\"yield_strength\":1.0,\"ultimate_tensile_strength\":2.0,\"density\":3.0,\"thermal_expansion\":0.5}]]}";
+    assert_eq(dravya_temp_material_from_json(&t, text, strlen(text), err), DRAVYA_ERR_NONE, "a table");
+    var low, high = dravya_temp_material_range(&t);
+    same(low, 300.0, "is sorted");
+    assert_eq(dravya_temp_material_at(&t, 550.0, &b), DRAVYA_ERR_NONE, "and works");
+    same(b.youngs_modulus, 175.0, "half way");
+    dravya_material_drop(&b);
+    assert_eq(dravya_temp_material_to_json(&t, out), DRAVYA_ERR_NONE, "writes");
+    assert_eq(dravya_temp_material_from_json(&u, out.ptr, out.len, err), DRAVYA_ERR_NONE, "and reads");
+    out.len = 0;
+    assert_eq(dravya_temp_material_to_json(&u, out), DRAVYA_ERR_NONE, "again");
+    says(out,
+      "{\"name\":\"S\",\"points\":[[300.0,{\"name\":\"c\",\"youngs_modulus\":200.0,\"poisson_ratio\":0.25,"
+      + "\"yield_strength\":1.0,\"ultimate_tensile_strength\":2.0,\"density\":3.0,"
+      + "\"thermal_expansion\":0.5}],[800.0,{\"name\":\"h\",\"youngs_modulus\":150.0,\"poisson_ratio\":0.25,"
+      + "\"yield_strength\":1.0,\"ultimate_tensile_strength\":2.0,\"density\":3.0,"
+      + "\"thermal_expansion\":0.5}]]}", "a table's text");
+    dravya_temp_material_drop(&t);
+    dravya_temp_material_drop(&u);
+    text = "{\"name\":\"Empty\",\"points\":[]}";
+    assert_eq(dravya_temp_material_from_json(&t, text, strlen(text), err), DRAVYA_ERR_INVALID_MATERIAL,
+      "an empty table");
+    text = "{\"name\":\"E\",\"points\":[[1.0]]}";
+    assert_eq(dravya_temp_material_from_json(&t, text, strlen(text), err), DRAVYA_ERR_DESERIALIZE, "half a point");
+    tells(err, "deserialize error: points: an array of the wrong length");
+    return 0;
+}
+
+fn pictures(): i64 {
+    test_group("fields");
+    var v: f64[6];
+    v[0] = 1.0;
+    v[1] = -2.0;
+    v[2] = 3.5;
+    v[3] = 0.0;
+    v[4] = 5.0;
+    v[5] = 4.0;
+    var a: DravyaStressFieldVisualization;
+    var b: DravyaStressFieldVisualization;
+    assert_eq(dravya_stress_field_try_from_values(&a, &v, 6, 3, 2, 0.5, -1.0, 0.1, "von_mises", "Pa", err),
+      DRAVYA_ERR_NONE, "3 x 2");
+    there_and_back(&a, &b, &dravya_stress_field_to_json, &dravya_stress_field_from_json, &dravya_stress_field_eq,
+      "{\"values\":[1.0,-2.0,3.5,0.0,5.0,4.0],\"dimensions\":[3,2],\"origin\":[0.5,-1.0],\"spacing\":0.1,"
+      + "\"field_name\":\"von_mises\",\"min_value\":-2.0,\"max_value\":5.0,\"unit\":\"Pa\"}");
+    dravya_stress_field_drop(&b);
+    var t = "{\"values\":[1],\"dimensions\":[-3,2]}";
+    assert_eq(dravya_stress_field_from_json(&b, t, strlen(t), err), DRAVYA_ERR_DESERIALIZE, "a size below 0");
+    tells(err, "deserialize error: dimensions: expected a whole number that is not negative");
+    assert_eq(dravya_stress_field_try_from_values(&b, &v, 6, 3, 3, 0.0, 0.0, 0.1, "x", "Pa", err),
+      DRAVYA_ERR_INVALID_PARAMETER, "3 x 3");
+    tells(err, "invalid parameter: values = 6 (length must equal dimensions[0] * dimensions[1])");
+    assert_eq(dravya_stress_field_try_from_values(&b, &v, 6, 3, 2, 0.0, 0.0, 0.0, "x", "Pa", err),
+      DRAVYA_ERR_INVALID_PARAMETER, "no spacing");
+    tells(err, "invalid parameter: spacing = 0 (must be positive and finite)");
+    v[1] = F64_NAN;
+    v[4] = inf;
+    assert_eq(dravya_stress_field_try_from_values(&b, &v, 6, 3, 2, 0.0, 0.0, 0.1, "x", "Pa", err),
+      DRAVYA_ERR_INVALID_PARAMETER, "a NaN");
+    tells(err, "invalid parameter: values = NaN (all values must be finite)");
+    assert_eq(dravya_stress_field_from_values(&b, &v, 6, 3, 2, 0.0, 0.0, 0.1, "x", "Pa"), DRAVYA_ERR_NONE,
+      "unless unchecked");
+    same(b.min_value, 0.0, "the least finite value");
+    same(b.max_value, 4.0, "and the greatest");
+    assert_eq(dravya_stress_field_eq(&a, &b), 0, "another field");
+    dravya_stress_field_drop(&a);
+    dravya_stress_field_drop(&b);
+    assert_eq(dravya_stress_field_from_values(&b, &v, 0, 0, 7, 0.0, 0.0, 0.1, "", ""), DRAVYA_ERR_NONE, "no points");
+    same(b.max_value, 0.0, "nothing");
+    dravya_stress_field_drop(&b);
+
+    test_group("shapes");
+    v[0] = 0.0;
+    v[1] = 0.0;
+    v[2] = 0.0;
+    v[3] = 1.0;
+    v[4] = 2.0;
+    v[5] = 3.0;
+    var d: f64[6];
+    d[0] = 3.0;
+    d[1] = 4.0;
+    d[2] = 0.0;
+    d[3] = 0.5;
+    d[4] = 0.0;
+    d[5] = -0.25;
+    var s: DravyaDeformationVisualization;
+    var r: DravyaDeformationVisualization;
+    assert_eq(dravya_deformation_try_new(&s, &v, 2, &d, 1, 2.0, err), DRAVYA_ERR_INVALID_PARAMETER, "one is missing");
+    tells(err, "invalid parameter: displacements = 1 (must have one displacement per position)");
+    assert_eq(dravya_deformation_try_new(&s, &v, 2, &d, 2, inf, err), DRAVYA_ERR_INVALID_PARAMETER, "no scale");
+    assert_eq(dravya_deformation_try_new(&s, &v, 2, &d, 2, 2.0, err), DRAVYA_ERR_NONE, "two nodes");
+    same(cell(s.magnitudes.ptr, 0), 5.0, "3, 4, 5");
+    same(s.max_displacement, 5.0, "the greatest");
+    var x: f64[3];
+    assert_eq(dravya_deformation_deformed_position(&s, 1, &x), 1, "node 1");
+    same(x[0], 2.0, "1 + 2 * 0.5");
+    same(x[2], 2.5, "3 - 2 * 0.25");
+    assert_eq(dravya_deformation_deformed_position(&s, 2, &x), 0, "there is no node 2");
+    s.magnitudes.len = 1;
+    there_and_back(&s, &r, &dravya_deformation_to_json, &dravya_deformation_from_json, &dravya_deformation_eq,
+      "{\"positions\":[[0.0,0.0,0.0],[1.0,2.0,3.0]],\"displacements\":[[3.0,4.0,0.0],[0.5,0.0,-0.25]],"
+      + "\"magnitudes\":[5.0],\"max_displacement\":5.0,\"display_scale\":2.0}");
+    dravya_deformation_drop(&s);
+    dravya_deformation_drop(&r);
+
+    test_group("cracks");
+    var c: DravyaFractureVisualization;
+    var g: DravyaFractureVisualization;
+    assert_eq(dravya_fracture_path_new(&c, &v, 3, &d, 2, 50000000.0, 0.01), DRAVYA_ERR_NONE, "three points");
+    there_and_back(&c, &g, &dravya_fracture_path_to_json, &dravya_fracture_path_from_json, &dravya_fracture_path_eq,
+      "{\"crack_path\":[[0.0,0.0],[0.0,1.0],[2.0,3.0]],\"stress_intensity\":[3.0,4.0],\"k_ic\":50000000.0,"
+      + "\"crack_length\":0.01}");
+    dravya_fracture_path_drop(&c);
+    dravya_fracture_path_drop(&g);
+
+    test_group("damage");
+    var m: DravyaFatigueDamageMap;
+    var o: DravyaFatigueDamageMap;
+    v[0] = 0.25;
+    assert_eq(dravya_damage_map_try_from_values(&m, &v, 4, 2, 2, 0.5, -1, err), DRAVYA_ERR_NONE, "2 x 2");
+    there_and_back(&m, &o, &dravya_damage_map_to_json, &dravya_damage_map_from_json, &dravya_damage_map_eq,
+      "{\"damage\":[0.25,0.0,0.0,1.0],\"dimensions\":[2,2],\"spacing\":0.5,\"cycles\":18446744073709551615,"
+      + "\"max_damage\":1.0}");
+    dravya_damage_map_drop(&m);
+    dravya_damage_map_drop(&o);
+    v[1] = -0.5;
+    assert_eq(dravya_damage_map_try_from_values(&m, &v, 4, 2, 2, 0.5, 9, err), DRAVYA_ERR_INVALID_PARAMETER, "below 0");
+    tells(err, "invalid parameter: damage = -0.5 (damage must be non-negative)");
+    v[3] = -1.0;
+    assert_eq(dravya_damage_map_from_values(&m, &v + 8, 1, 1, 1, 0.5, 9), DRAVYA_ERR_NONE, "unless unchecked");
+    same(m.max_damage, 0.0, "at least 0");
+    dravya_damage_map_drop(&m);
+    return 0;
+}
+
+fn no_memory(): i64 {
+    test_group("no memory");
+    var none: Empty;
+    empty_allocator(&none);
+    var full: DravyaBuf;
+    dravya_buf_init(&full, &none);
+    var s: DravyaStress;
+    dravya_stress_zero(&s);
+    assert_eq(dravya_stress_to_json(&s, &full), DRAVYA_ERR_OUT_OF_MEMORY, "nowhere to write");
+    assert_eq(full.len, 0, "nothing written");
+    return 0;
+}
+
+fn error_at(p): *DravyaError { return p; }
+
+fn main() {
+    alloc_init();
+    out = _dravya_list(alloc(sizeof(DravyaBuf)), 0);
+    err = error_at(alloc(sizeof(DravyaError)));
+    dravya_buf_init(out, 0);
+    dravya_error_init(err);
+    numbers();
+    reading();
+    materials();
+    pictures();
+    no_memory();
+    dravya_buf_drop(out);
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

@@ -1,0 +1,191 @@
+# truth_core.cyr — replays the proved values of tests/golden/*.txt, bit for bit.
+#
+# A file is lines of text. `@name` names a function; the lines after it are its rows, `in in .. = out out ..`, each word
+# 16 hexadecimal digits: a binary64 number's bits, or an integer. scripts/truth/gen.py writes them from exact
+# arithmetic, never from this library (ADR 002). A row passes when every word the function gives equals the row's.
+
+var _truth_in: i64[8192];
+var _truth_out: i64[8192];
+var _truth_want: i64[8192];
+var _truth_name[64];
+
+# The value of a lower-case hexadecimal digit, or -1.
+fn _truth_digit(c): i64 {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    return -1;
+}
+
+# Prints a mismatch: what the row asked, what it wants, and what came.
+fn _truth_show(nin, nout, got): i64 {
+    print("  in  ", 6);
+    var i = 0;
+    while (i < nin && i < 12) { fmt_hex(_truth_in[i]); print(" ", 1); i = i + 1; }
+    println("");
+    i = 0;
+    while (i < nout && i < 40) {
+        if (_truth_want[i] != _truth_out[i] || i >= got) {
+            print("  out ", 6);
+            print_num(i);
+            print(" want ", 6);
+            fmt_hex(_truth_want[i]);
+            print(" got ", 5);
+            fmt_hex(_truth_out[i]);
+            println("");
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Closes one function's rows: one assertion for all of them.
+fn _truth_close(rows, bad): i64 {
+    if (load8(&_truth_name) == 0) { return 0; }
+    assert_gt(rows, 0, &_truth_name);
+    assert_eq(bad, 0, &_truth_name);
+    return 0;
+}
+
+# Whether the function just named is to be run: all are, unless the environment's TRUTH_ONLY names another, for a look
+# at one function by itself.
+fn _truth_wanted(): i64 {
+    var only = getenv("TRUTH_ONLY");
+    if (only == 0) { return 1; }
+    return streq(only, &_truth_name);
+}
+
+# Replays the file at `path`. `find(name)` gives the address of a `fn(in, nin, out)` that calls the function, writes its
+# words to `out` and returns how many. Returns how many rows it ran.
+fn truth_file(path: cstring, find): i64 {
+    var len = 0;
+    var text = file_read_whole_max(path, 1 << 30, &len);
+    if (text <= 0) {
+        assert(0, path);
+        println("  no such corpus: run python3 -I -B scripts/truth/gen.py --write");
+        return 0;
+    }
+    var at = 0;
+    var rows = 0;
+    var bad = 0;
+    var total = 0;
+    var call = 0;
+    store8(&_truth_name, 0);
+    while (at < len) {
+        if (load8(text + at) == 64) {
+            _truth_close(rows, bad);
+            rows = 0;
+            bad = 0;
+            at = at + 1;
+            var k = 0;
+            while (load8(text + at) != 10) {
+                store8(&_truth_name + k, load8(text + at));
+                k = k + 1;
+                at = at + 1;
+            }
+            store8(&_truth_name + k, 0);
+            at = at + 1;
+            call = fncall1(find, &_truth_name);
+            assert(call != 0, &_truth_name);
+            if (_truth_wanted() == 0) {
+                store8(&_truth_name, 0);
+                call = 0;
+            }
+            continue;
+        }
+        var nin = 0;
+        var nout = 0;
+        var side = 0;
+        var word = 0;
+        var digits = 0;
+        while (1 == 1) {
+            var c = load8(text + at);
+            at = at + 1;
+            var d = _truth_digit(c);
+            if (d >= 0) {
+                word = (word << 4) | d;
+                digits = digits + 1;
+                continue;
+            }
+            if (digits > 0) {
+                if (side == 0) {
+                    _truth_in[nin] = word;
+                    nin = nin + 1;
+                } else {
+                    _truth_want[nout] = word;
+                    nout = nout + 1;
+                }
+                word = 0;
+                digits = 0;
+            }
+            if (c == 61) { side = 1; }
+            if (c == 10) { break; }
+        }
+        if (call == 0) { continue; }
+        var got = fncall3(call, &_truth_in, nin, &_truth_out);
+        var same = got == nout;
+        var i = 0;
+        while (i < nout) {
+            if (_truth_out[i] != _truth_want[i]) { same = 0; }
+            i = i + 1;
+        }
+        rows = rows + 1;
+        total = total + 1;
+        if (same == 0) {
+            bad = bad + 1;
+            if (bad <= 2) {
+                println(&_truth_name);
+                _truth_show(nin, nout, got);
+            }
+        }
+    }
+    _truth_close(rows, bad);
+    return total;
+}
+
+# Looking a name up ----------------------------------------------------------------------------------------------------
+
+# The name being looked up, and the caller found for it.
+var _find_name = 0;
+var _find_call = 0;
+var _find_fp = 0;
+
+# How a function takes its row: every word an argument, or the first six a tensor. `_out` ones write through a pointer.
+fn _call_plain(at, n, out): i64 {
+    var a = load64(at);
+    var b = load64(at + 8);
+    var c = load64(at + 16);
+    var d = load64(at + 24);
+    if (n == 1) { store64(out, fncall1(_find_fp, a)); }
+    if (n == 2) { store64(out, fncall2(_find_fp, a, b)); }
+    if (n == 3) { store64(out, fncall3(_find_fp, a, b, c)); }
+    if (n == 4) { store64(out, fncall4(_find_fp, a, b, c, d)); }
+    if (n == 5) { store64(out, fncall5(_find_fp, a, b, c, d, load64(at + 32))); }
+    if (n == 6) { store64(out, fncall6(_find_fp, a, b, c, d, load64(at + 32), load64(at + 40))); }
+    return 1;
+}
+fn _call_six(at, n, out): i64 {
+    if (n == 6) { store64(out, fncall1(_find_fp, at)); }
+    if (n == 7) { store64(out, fncall2(_find_fp, at, load64(at + 48))); }
+    if (n == 8) { store64(out, fncall3(_find_fp, at, load64(at + 48), load64(at + 56))); }
+    return 1;
+}
+fn _call_six_out(at, n, out): i64 { fncall2(_find_fp, at, out); return 6; }
+fn _call_six_three(at, n, out): i64 { fncall2(_find_fp, at, out); return 3; }
+fn _call_six_six(at, n, out): i64 { fncall3(_find_fp, at, at + 48, out); return 6; }
+fn _call_six_by(at, n, out): i64 { fncall3(_find_fp, at, load64(at + 48), out); return 6; }
+
+# Starts looking for `name`.
+fn _find_open(name): i64 {
+    _find_name = name;
+    _find_call = 0;
+    return 0;
+}
+
+# Takes `fp`, called as `call` calls, when the name is `name`.
+fn _find(name: cstring, call, fp): i64 {
+    if (streq(name, _find_name) == 1) {
+        _find_call = call;
+        _find_fp = fp;
+    }
+    return 0;
+}

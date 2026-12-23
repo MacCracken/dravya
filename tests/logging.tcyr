@@ -1,0 +1,124 @@
+# logging.tcyr — DRAVYA_LOG and the warnings of functions that return a documented fallback. It compiles them in
+# whatever the command line says.
+
+#ifndef DRAVYA_LOGGING
+#define DRAVYA_LOGGING
+#endif
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+
+# What sakshi passed on since the last forget(): how many, and the last one's level and text.
+var seen = 0;
+var seen_level = -1;
+var seen_text[512];
+
+# sakshi's hook: keeps the event.
+fn on_event(ts, level, category, msg, n, sixth): i64 {
+    seen = seen + 1;
+    seen_level = level;
+    if (n > 500) { n = 500; }
+    memcpy(&seen_text, msg, n);
+    store8(&seen_text + n, 0);
+    return 0;
+}
+
+fn forget(): i64 {
+    seen = 0;
+    seen_level = -1;
+    store8(&seen_text, 0);
+    return 0;
+}
+
+# The level that a value of DRAVYA_LOG gives, or -1.
+fn level_of(text: cstring): i64 { return _dravya_log_list(text, strlen(text), 0); }
+
+fn values() {
+    test_group("DRAVYA_LOG");
+    assert_eq(level_of("off"), 0, "off");
+    assert_eq(level_of("error"), 1, "error");
+    assert_eq(level_of("WARN"), 2, "WARN, in any case");
+    assert_eq(level_of("Info"), 3, "Info");
+    assert_eq(level_of("debug"), 4, "debug");
+    assert_eq(level_of("trace"), 5, "trace");
+    assert_eq(level_of("3"), 3, "a number");
+    assert_eq(level_of("6"), -1, "6 is no level");
+    assert_eq(level_of("dravya"), 5, "dravya alone is trace");
+    assert_eq(level_of("dravya=info"), 3, "dravya=info");
+    assert_eq(level_of("error,dravya=debug"), 4, "dravya's own level wins");
+    assert_eq(level_of("dravya=debug,error"), 4, "... wherever it stands");
+    assert_eq(level_of("warn,info"), 3, "the last of two levels wins");
+    assert_eq(level_of(""), 0, "an empty list is off");
+    assert_eq(level_of("loud"), -1, "an unknown word is refused");
+    return 0;
+}
+
+fn first_call_decides() {
+    test_group("dravya_log_init");
+    _dravya_warn("quiet {}", 1.0, 0.0);
+    assert_eq(seen, 0, "no warning before it is called");
+    var want = SK_WARN;
+    var text = getenv("DRAVYA_LOG");
+    if (text != 0) {
+        want = level_of(text);
+        if (want < 0) { want = SK_WARN; }
+    }
+    assert_eq(dravya_log_init(), want, "warn, or what DRAVYA_LOG asks for");
+    assert_eq(sakshi_get_level(), want, "... is sakshi's level");
+    assert_eq(dravya_log_init(), want, "a second call answers the same");
+    return 0;
+}
+
+fn warnings() {
+    test_group("warnings");
+    _dravya_log_level = SK_WARN;
+    sakshi_set_level(SK_WARN);
+    forget();
+    var x: f64 = dravya_ki_center_crack_finite(100000000.0, 0.01, -1.5);
+    assert(x == 0.0, "a fallback");
+    assert_eq(seen, 1, "... warns once");
+    assert_eq(seen_level, SK_WARN, "... as a warning");
+    assert_streq(&seen_text, "dravya::fracture: ki_center_crack_finite: non-positive width -1.5, returning 0.0",
+      "... and says why");
+    forget();
+    x = dravya_true_strain(0.0, 2.25);
+    assert_streq(&seen_text,
+      "dravya::strain: true_strain: non-positive input (original=0, deformed=2.25), returning 0.0",
+      "two numbers in one text");
+    forget();
+    x = dravya_ki_center_crack_finite(100000000.0, 0.01, 0.1);
+    assert_eq(seen, 0, "a sound call is silent");
+    sakshi_set_level(SK_ERROR);
+    x = dravya_true_strain(0.0, 1.0);
+    assert_eq(seen, 0, "sakshi's level is obeyed");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    assert_eq(sakshi_set_emit_hook(&on_event), 0, "the suite's own hook");
+    values();
+    first_call_decides();
+    warnings();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

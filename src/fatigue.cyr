@@ -1,0 +1,495 @@
+# fatigue.cyr — life under repeated load: Basquin and Coffin-Manson, Miner's sum, mean stress, Marin's factors,
+# rainflow counting, S-N tables and Neuber's rule at a notch.
+
+# Life -----------------------------------------------------------------------------------------------------------------
+
+# (amplitude / coefficient)^(1 / exponent) * 2^shift, with the edge cases of the two functions below.
+fn _dravya_basquin(amplitude: f64, coefficient: f64, exponent: f64, shift): f64 {
+    if (amplitude == 0.0) { return _drx_from_bits(_DRX_INF_BITS); }
+    if (coefficient == 0.0 || exponent == 0.0 || amplitude != amplitude || amplitude < 0.0) {
+        return _dravya_warn("fatigue: basquin_cycles: invalid input (amplitude={}), returning 0.0", amplitude, 0.0);
+    }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var r = _drx_div(&w, _drx_f(&w, amplitude), _drx_f(&w, coefficient));
+    r = _drx_pow(&w, r, _drx_div(&w, _drx_i(&w, 1), _drx_f(&w, exponent)));
+    return _drx_out(_drx_scale(&w, r, shift));
+}
+
+# Basquin's law, the cycles to failure at a stress amplitude: N = (sigma_a / A)^(1 / b). A is the fatigue strength
+# coefficient for cycles, and b, below 0, the exponent, usually -0.05 to -0.12. Handbooks give sigma_f' for reversals:
+# use dravya_basquin_cycles_reversals for that, or A = sigma_f' 2^b.
+#
+# Infinite for no amplitude; 0 for an infinite one, as a mean stress past the static strength gives; 0.0, with a
+# warning, for a coefficient or an exponent of 0 and for a negative or NaN amplitude.
+#must_use
+fn dravya_basquin_cycles(amplitude: f64, coefficient: f64, exponent: f64): f64 {
+    return _dravya_basquin(amplitude, coefficient, exponent, 0);
+}
+
+# Basquin's law with the coefficient sigma_f' for reversals, as handbooks give it: sigma_a = sigma_f' (2 N)^b, so
+# N = (sigma_a / sigma_f')^(1 / b) / 2. The edge cases are dravya_basquin_cycles'.
+#must_use
+fn dravya_basquin_cycles_reversals(amplitude: f64, coefficient: f64, exponent: f64): f64 {
+    return _dravya_basquin(amplitude, coefficient, exponent, -1);
+}
+
+# The sum of |n / N| over the blocks where n has the sign `sign`: n is 0 or above for damage done.
+fn _dravya_damage(w, blocks: *f64, count, negative): *DrX {
+    var mark = _drx_mark(w);
+    var sum = _drx_i(w, 0);
+    var i = 0;
+    while (i < count) {
+        var n: f64 = blocks[2 * i];
+        var life: f64 = blocks[2 * i + 1];
+        if (n != 0.0 && (n < 0.0) == negative) {
+            var d = _drx_special(w, _DRX_INF, 0);
+            if (life > 0.0 || life != life) { d = _drx_div(w, _drx_f(w, f64_abs(n)), _drx_f(w, life)); }
+            sum = _drx_keep(w, mark, _drx_add(w, sum, d));
+        }
+        i = i + 1;
+    }
+    return sum;
+}
+
+# Miner's rule, the damage of `count` blocks of cycles, each a pair of f64s: the cycles n applied and the cycles N to
+# failure at that level. D = sum(n / N), and failure is due at 1. A block with n = 0 does nothing, and neither does one
+# with N infinite; one with N <= 0, a static failure, does infinite damage.
+#must_use
+fn dravya_miners_rule(blocks: *f64, count): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var sum = _dravya_damage(&w, blocks, count, 0);
+    return _drx_out(_drx_settle(&w, _drx_sub(&w, sum, _dravya_damage(&w, blocks, count, 1)), sum));
+}
+
+# Whether a damage means failure: 1 or more.
+#must_use
+#pure
+fn dravya_is_fatigue_failure(damage: f64): i64 { return damage >= 1.0; }
+
+# Endurance limit of a wrought steel in rotating bending, from its ultimate tensile strength: half of it, and at most
+# 700 MPa (Shigley). It is a laboratory specimen's; Marin's factors make it a component's.
+#must_use
+fn dravya_endurance_limit_estimate(ultimate: f64): f64 {
+    if (ultimate > 1400000000.0) { return 700000000.0; }
+    return _drx_fmul(0.5, ultimate);
+}
+
+# Mean stress ----------------------------------------------------------------------------------------------------------
+# Each gives the fully reversed amplitude that does the damage of `amplitude` about `mean`: the amplitude itself for a
+# mean that is not tension (Shigley takes no credit for compression), and an infinite one, so that lives come out 0, for
+# a mean at or past the strength, or a strength that is not positive.
+
+# amplitude * s^k / (s^k - mean^k)
+fn _dravya_mean_stress(amplitude: f64, mean: f64, strength: f64, k): f64 {
+    if (mean <= 0.0) { return _drx_fadd(amplitude, 0.0); }
+    if (strength != strength || strength <= 0.0) {
+        _dravya_warn("fatigue: mean stress correction: non-positive strength {}, returning infinity", strength, 0.0);
+        return _drx_from_bits(_DRX_INF_BITS);
+    }
+    if (mean >= strength) { return _drx_from_bits(_DRX_INF_BITS); }
+    if (f64_is_infinite(load64(&strength)) == 1) { return _drx_fadd(amplitude, 0.0); }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var s = _drx_powi(&w, strength, k);
+    return _drx_quot(&w, _drx_mulf(&w, s, amplitude), _drx_sub(&w, s, _drx_powi(&w, mean, k)));
+}
+
+# Goodman: sigma_a / (1 - sigma_m / sigma_uts).
+#must_use
+fn dravya_goodman_correction(amplitude: f64, mean: f64, ultimate: f64): f64 {
+    return _dravya_mean_stress(amplitude, mean, ultimate, 1);
+}
+
+# Gerber's parabola: sigma_a / (1 - (sigma_m / sigma_uts)^2).
+#must_use
+fn dravya_gerber_correction(amplitude: f64, mean: f64, ultimate: f64): f64 {
+    return _dravya_mean_stress(amplitude, mean, ultimate, 2);
+}
+
+# Soderberg, the conservative one, with the yield strength: sigma_a / (1 - sigma_m / sigma_y).
+#must_use
+fn dravya_soderberg_correction(amplitude: f64, mean: f64, yield_strength: f64): f64 {
+    return _dravya_mean_stress(amplitude, mean, yield_strength, 1);
+}
+
+# Stress ratio R = sigma_min / sigma_max: -1 is fully reversed, 0 from zero to tension, 1 static. For sigma_max = 0 it
+# is minus infinity when sigma_min is below 0, and 1 when both are 0: no load is a static one.
+#must_use
+fn dravya_stress_ratio(sigma_min: f64, sigma_max: f64): f64 {
+    if (sigma_max == 0.0 && sigma_min == 0.0) { return 1.0; }
+    if (sigma_max == 0.0 && sigma_min > 0.0) { return _drx_from_bits(_DRX_INF_BITS); }
+    if (sigma_max == 0.0 && sigma_min < 0.0) { return -_drx_from_bits(_DRX_INF_BITS); }
+    return _drx_fdiv(sigma_min, sigma_max);
+}
+
+# (a + b) / 2, or (a - b) / 2 for `minus`.
+fn _dravya_half(a: f64, b: f64, minus): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_drx_scale(&w, _drx_plus(&w, _drx_f(&w, a), _drx_f(&w, b), minus), -1));
+}
+
+# Amplitude and mean of a stress range: (sigma_max - sigma_min) / 2 and (sigma_max + sigma_min) / 2.
+#must_use
+fn dravya_stress_amplitude_mean(sigma_min: f64, sigma_max: f64): (f64, f64) {
+    var amplitude: f64 = _dravya_half(sigma_max, sigma_min, 1);
+    var mean: f64 = _dravya_half(sigma_max, sigma_min, 0);
+    return (amplitude, mean);
+}
+
+# Strain life ----------------------------------------------------------------------------------------------------------
+
+# Coffin-Manson's total strain amplitude at a life of N cycles: (sigma_f' / E)(2 N)^b + epsilon_f' (2 N)^c. sigma_f' and
+# b are the fatigue strength coefficient and exponent, epsilon_f' and c the ductility ones; b and c are below 0. 0.0 for
+# a zero modulus or a life that is not positive.
+#must_use
+fn dravya_coffin_manson_strain(e: f64, strength_coeff: f64, strength_exp: f64, ductility_coeff: f64, ductility_exp: f64,
+  cycles: f64): f64 {
+    if (e == 0.0 || cycles <= 0.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var r = _drx_scale(&w, _drx_f(&w, cycles), 1);
+    var elastic = _drx_mulf(&w, _drx_pow(&w, r, _drx_f(&w, strength_exp)), strength_coeff);
+    elastic = _drx_div(&w, elastic, _drx_f(&w, e));
+    var plastic = _drx_mulf(&w, _drx_pow(&w, r, _drx_f(&w, ductility_exp)), ductility_coeff);
+    return _drx_out(_drx_settle(&w, _drx_add(&w, elastic, plastic), plastic));
+}
+
+# Transition life, the cycles where the elastic and the plastic strain amplitude are equal:
+# (epsilon_f' E / sigma_f')^(1 / (b - c)) / 2. 0.0 for b = c or sigma_f' = 0.
+#must_use
+fn dravya_coffin_manson_transition_life(e: f64, strength_coeff: f64, strength_exp: f64, ductility_coeff: f64,
+  ductility_exp: f64): f64 {
+    if (strength_exp == ductility_exp || strength_coeff == 0.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var r = _drx_div(&w, _drx_ff(&w, ductility_coeff, e), _drx_f(&w, strength_coeff));
+    var p = _drx_div(&w, _drx_i(&w, 1), _drx_gap(&w, strength_exp, ductility_exp));
+    return _drx_out(_drx_scale(&w, _drx_pow(&w, r, p), -1));
+}
+
+# Marin's factors ------------------------------------------------------------------------------------------------------
+
+# Surface factor k_a = a S^b, with S the ultimate strength in MPa; `ultimate` is in Pa. Shigley's a and b for MPa:
+# ground 1.58 and -0.085, machined or cold-drawn 4.51 and -0.265, hot-rolled 57.7 and -0.718, as forged 272 and -0.995.
+# They are fits for steels from about 300 MPa; below that k_a can pass 1. 1.0 for a zero strength.
+#must_use
+fn dravya_marin_surface_factor(a: f64, b: f64, ultimate: f64): f64 {
+    if (ultimate == 0.0) { return 1.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var s = _drx_divi(&w, _drx_f(&w, ultimate), 1000000);
+    return _drx_out(_drx_mulf(&w, _drx_pow(&w, s, _drx_f(&w, b)), a));
+}
+
+# Size factor k_b of a round bar in bending or torsion, from its diameter d in m (Shigley, Eq. 6-20, with d in mm): 1 to
+# 7.62 mm, the size of the standard specimen; 1.24 d^-0.107 to 51 mm; 1.51 d^-0.157 to 254 mm; and past 254 mm, where
+# the fit ends, its value there, 0.633, with a warning. A diameter that is the binary64 number nearest to a bound is on
+# it. For axial load k_b is 1.
+#must_use
+fn dravya_marin_size_factor(diameter: f64): f64 {
+    if (diameter != diameter) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (diameter <= 0.00762) { return 1.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d = _drx_muli(&w, _drx_f(&w, diameter), 1000);
+    if (diameter <= 0.051) {
+        return _drx_out(_drx_divi(&w, _drx_muli(&w, _drx_powq(&w, d, -107, 1000), 124), 100));
+    }
+    if (diameter > 0.254) {
+        _dravya_warn("fatigue: marin_size_factor: d={} m exceeds 0.254 m, clamping", diameter, 0.0);
+        d = _drx_i(&w, 254);
+    }
+    return _drx_out(_drx_divi(&w, _drx_muli(&w, _drx_powq(&w, d, -157, 1000), 151), 100));
+}
+
+# Reliability factor k_e = 1 - 0.08 z, kept between 0.5 and 1, for the standard normal quantile z of the reliability:
+# 0 for 50 %, 1.288 for 90 %, 1.645 for 95 %, 2.326 for 99 %, 3.091 for 99.9 %.
+#must_use
+fn dravya_marin_reliability_factor(z: f64): f64 {
+    if (z <= 0.0) { return 1.0; }
+    if (z >= 6.25) { return 0.5; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var n = _drx_sub(&w, _drx_i(&w, 25), _drx_scale(&w, _drx_f(&w, z), 1));
+    return _drx_quot(&w, n, _drx_i(&w, 25));
+}
+
+# A component's endurance limit: the specimen's times the `n` factors.
+#must_use
+fn dravya_marin_corrected_endurance(base: f64, factors: *f64, n): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var p = _drx_f(&w, base);
+    var mark = _drx_mark(&w);
+    var i = 0;
+    while (i < n) {
+        p = _drx_keep(&w, mark, _drx_trim(&w, _drx_mulf(&w, p, factors[i])));
+        i = i + 1;
+    }
+    return _drx_out(p);
+}
+
+# Rainflow -------------------------------------------------------------------------------------------------------------
+
+# A counted cycle: its range, its mean, and 1 for a full cycle or 0.5 for a half one.
+struct DravyaCycle { range: f64; mean: f64; count: f64; }
+
+const _DRAVYA_CYCLE_SIZE = 24;
+
+# The sign of |a - b| - |b - c|.
+fn _dravya_range_cmp(a: f64, b: f64, c: f64): i64 {
+    var x: f64 = f64_abs(a - b);
+    var y: f64 = f64_abs(b - c);
+    if (x < y) { return -1; }                      # rounding never turns an order round, it can only hide one
+    if (x > y) { return 1; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_cmp(&w, _drx_abs(&w, _drx_gap(&w, a, b)), _drx_abs(&w, _drx_gap(&w, b, c)));
+}
+
+fn _dravya_cycle_put(out: *DravyaBuf, a: f64, b: f64, count: f64, raw): i64 {
+    var c: DravyaCycle;
+    if (raw == 1) {
+        c.range = a;
+        c.mean = b;
+        c.count = count;
+        return _dravya_buf_append(out, &c, 1, _DRAVYA_CYCLE_SIZE);
+    }
+    c.range = f64_abs(_drx_fsub(b, a));
+    c.mean = _dravya_half(a, b, 0);
+    c.count = count;
+    return _dravya_buf_append(out, &c, 1, _DRAVYA_CYCLE_SIZE);
+}
+
+# The three-point method on the `n` points at `peaks`. `repeating` counts every range as a full cycle. With `raw` a
+# record holds the two points instead of their range and mean, neither of which need be a binary64.
+fn _dravya_rainflow(peaks: *f64, n, repeating, raw, out: *DravyaBuf): i64 {
+    if (n < 2) { return DRAVYA_ERR_NONE; }
+    var held: DravyaBuf;
+    dravya_buf_init(&held, 0);
+    var e = _dravya_buf_reserve(&held, n, 8);
+    var before = out.len;
+    var s: *f64 = _dravya_buf_cells(&held);
+    var top = 0;                                   # the points held are s[start] to s[top - 1]
+    var start = 0;
+    var i = 0;
+    while (i < n && e == DRAVYA_ERR_NONE) {
+        s[top] = peaks[i];
+        top = top + 1;
+        i = i + 1;
+        while (top - start >= 3 && e == DRAVYA_ERR_NONE) {
+            if (_dravya_range_cmp(s[top - 1], s[top - 2], s[top - 3]) == -1) { break; }
+            if (repeating == 0 && top - 3 == start) {
+                e = _dravya_cycle_put(out, s[top - 3], s[top - 2], 0.5, raw);      # it holds the starting point
+                start = start + 1;
+            } else {
+                e = _dravya_cycle_put(out, s[top - 3], s[top - 2], 1.0, raw);
+                s[top - 3] = s[top - 1];
+                top = top - 2;
+            }
+        }
+    }
+    while (start + 1 < top && e == DRAVYA_ERR_NONE) {                         # what is left counts as halves
+        e = _dravya_cycle_put(out, s[start], s[start + 1], 0.5, raw);
+        start = start + 1;
+    }
+    dravya_buf_drop(&held);
+    if (e != DRAVYA_ERR_NONE) { out.len = before; }
+    return e;
+}
+
+# Rainflow counting of a load history (ASTM E1049-85, 5.4.4): appends its cycles, DravyaCycle records, to `out`. The `n`
+# points have to be turning points: dravya_extract_turning_points finds them. A range with the starting point in it is
+# half a cycle, and so is each one left at the end. For a history that repeats, use dravya_rainflow_count_periodic.
+#
+# DRAVYA_ERR_OUT_OF_MEMORY leaves `out` as it was.
+#must_use
+fn dravya_rainflow_count(peaks: *f64, n, out: *DravyaBuf): i64 { return _dravya_rainflow(peaks, n, 0, 0, out); }
+
+# Rainflow counting of one period of a repeating history (ASTM E1049-85, 5.4.5): it is turned to start and end at the
+# point farthest from 0, and every range is a full cycle. The points may be raw, and the last may repeat the first.
+# Appends to `out` as dravya_rainflow_count does.
+#must_use
+fn dravya_rainflow_count_periodic(peaks: *f64, n, out: *DravyaBuf): i64 {
+    var once: DravyaBuf;
+    var turned: DravyaBuf;
+    dravya_buf_init(&once, 0);
+    dravya_buf_init(&turned, 0);
+    var e = dravya_extract_turning_points(peaks, n, &once);
+    var m = once.len;
+    if (e == DRAVYA_ERR_NONE && m >= 2) {
+        var p: *f64 = _dravya_buf_cells(&once);
+        var far = 0;
+        var i = 1;
+        while (i < m) {
+            if (f64_abs(p[i]) >= f64_abs(p[far])) { far = i; }
+            i = i + 1;
+        }
+        var at = once.ptr + 8 * far;
+        e = _dravya_buf_append(&turned, at, m - far, 8) | _dravya_buf_append(&turned, once.ptr, far, 8);
+        e = e | _dravya_buf_append(&turned, at, 1, 8);
+        once.len = 0;
+        if (e == DRAVYA_ERR_NONE) { e = dravya_extract_turning_points(turned.ptr, turned.len, &once); }
+        if (e == DRAVYA_ERR_NONE) { e = _dravya_rainflow(once.ptr, once.len, 1, 0, out); }
+    }
+    dravya_buf_drop(&once);
+    dravya_buf_drop(&turned);
+    return e;
+}
+
+# Appends the turning points of a load history of `n` samples to `out`, a buffer of f64s: its peaks and valleys, and the
+# first and the last sample. NaNs are passed over, and equal samples in a row are one.
+#
+# DRAVYA_ERR_OUT_OF_MEMORY leaves `out` as it was.
+#must_use
+fn dravya_extract_turning_points(signal: *f64, n, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = DRAVYA_ERR_NONE;
+    var prev: f64 = 0.0;
+    var seen = 0;
+    var way = 0;                                   # 1 while it rises, -1 while it falls
+    var i = 0;
+    while (i < n && e == DRAVYA_ERR_NONE) {
+        var x: f64 = signal[i];
+        i = i + 1;
+        if (x != x) { continue; }
+        var step = (x > prev) - (x < prev);
+        if (seen == 0) {
+            seen = 1;
+            e = _dravya_buf_append(out, &x, 1, 8);
+        } elif (step == 0) {
+            continue;
+        } else {
+            if (step == -way) { e = _dravya_buf_append(out, &prev, 1, 8); }
+            way = step;
+        }
+        prev = x;
+    }
+    if (way != 0) { e = e | _dravya_buf_append(out, &prev, 1, 8); }
+    if (e != DRAVYA_ERR_NONE) { out.len = before; }
+    return e;
+}
+
+# S-N tables -----------------------------------------------------------------------------------------------------------
+
+# Cycles to failure at a stress amplitude from a table of `n` pairs (amplitude, cycles), sorted by amplitude either way:
+# on the straight line between two neighbours in a log-log plot, N = N1 (N2 / N1)^(ln(s / s1) / ln(s2 / s1)). Puts them
+# at `out` and returns 1; returns 0 when the amplitude lies outside the table or a neighbour is not positive.
+#must_use
+fn dravya_sn_interpolate(table: *f64, n, amplitude: f64, out: *f64): i64 {
+    if (n < 2 || amplitude <= 0.0) { return 0; }
+    var i = 0;
+    while (i < 2 * n - 2) {
+        var s1: f64 = table[i];
+        var n1: f64 = table[i + 1];
+        var s2: f64 = table[i + 2];
+        var n2: f64 = table[i + 3];
+        i = i + 2;
+        if ((amplitude < s1 || amplitude > s2) && (amplitude > s1 || amplitude < s2)) { continue; }
+        if (amplitude != amplitude || s1 != s1 || s2 != s2) { continue; }
+        if (s1 <= 0.0 || s2 <= 0.0 || n1 <= 0.0 || n2 <= 0.0) { return 0; }
+        if (amplitude == s1) { *out = n1; return 1; }
+        var w: i64[_DRX_SPACE_BIG];
+        _drx_open(&w, _DRX_SPACE_BIG);
+        var t = _drx_div(&w, _dravya_ln_ratio(&w, s1, amplitude), _dravya_ln_ratio(&w, s1, s2));
+        t = _drx_exp(&w, _drx_mul(&w, t, _dravya_ln_ratio(&w, n1, n2)));
+        *out = _drx_out(_drx_mulf(&w, t, n1));
+        return 1;
+    }
+    return 0;
+}
+
+# Neuber's rule --------------------------------------------------------------------------------------------------------
+
+# Neuber's product, the stress times the strain at the root of a notch: K_t^2 S^2 / E, for a stress concentration K_t
+# and a nominal stress S in the elastic range. 0.0 for a zero modulus.
+#must_use
+fn dravya_neuber_product(kt: f64, nominal_stress: f64, e: f64): f64 {
+    if (e == 0.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_quot(&w, _drx_sqr(&w, _drx_ff(&w, kt, nominal_stress)), _drx_f(&w, e));
+}
+
+# For the notch below, of `ctx`: E, K and n as f64s, and (K_t S)^2. The sign of the notch stress less x, from
+# x^2 + E x (x / K)^n, which rises with x and is (K_t S)^2 at the notch.
+fn _dravya_notch_stress_cmp(ctx, w, x): i64 {
+    if (_drx_sign(x) <= 0) { return 1; }
+    var a = _drx_mul(w, _dravya_plastic(w, x, load64(ctx + 8), load64(ctx + 16)), _drx_mulf(w, x, load64(ctx)));
+    return _drx_cmp(w, load64(ctx + 24), _drx_add(w, _drx_sqr(w, x), a));
+}
+
+# The sign of the notch strain less y: where the strain is y, Neuber's hyperbola has the stress x = (K_t S)^2 / (E y),
+# and the material at x is strained more than y when y is too small.
+fn _dravya_notch_strain_cmp(ctx, w, y): i64 {
+    if (_drx_sign(y) <= 0) { return 1; }
+    var x = _drx_div(w, load64(ctx + 24), _drx_mulf(w, y, load64(ctx)));
+    var a = _drx_add(w, _drx_div(w, x, _drx_f(w, load64(ctx))),
+      _dravya_plastic(w, x, load64(ctx + 8), load64(ctx + 16)));
+    return _drx_cmp(w, a, y);
+}
+
+# Stress and strain at the root of a notch in a Ramberg-Osgood material, by Neuber's rule: the sigma and epsilon with
+# sigma epsilon = K_t^2 S^2 / E and epsilon = sigma / E + (sigma / K)^n, put at `stress` and `strain` with the sign of
+# K_t S. `n` is the exponent on sigma / K, 1 / n' of a handbook's cyclic curve.
+#
+# Both are the exact solution's, rounded: 1.2.1 iterated to a tolerance it was given, and could fail to converge.
+# DRAVYA_ERR_INVALID_PARAMETER unless E > 0, K > 0 and n > -1, where there is just one solution, and all are finite.
+#must_use
+fn dravya_neuber_ramberg_osgood(kt: f64, nominal_stress: f64, e: f64, k: f64, n: f64, stress: *f64, strain: *f64,
+  err: *DravyaError): i64 {
+    if (e != e || e <= 0.0) { return _dravya_bad(err, "youngs_modulus", e, "must be positive"); }
+    if (k != k || k <= 0.0) { return _dravya_bad(err, "strength_coeff", k, "must be positive"); }
+    if (n != n || n <= -1.0) { return _dravya_bad(err, "hardening_exp", n, "must be > -1"); }
+    if (f64_is_finite(load64(&e)) == 0) { return _dravya_bad(err, "youngs_modulus", e, "must be finite"); }
+    if (f64_is_finite(load64(&k)) == 0) { return _dravya_bad(err, "strength_coeff", k, "must be finite"); }
+    if (f64_is_finite(load64(&n)) == 0) { return _dravya_bad(err, "hardening_exp", n, "must be finite"); }
+    if (f64_is_finite(load64(&kt)) == 0) { return _dravya_bad(err, "kt", kt, "must be finite"); }
+    if (f64_is_finite(load64(&nominal_stress)) == 0) {
+        return _dravya_bad(err, "nominal_stress", nominal_stress, "must be finite");
+    }
+    if (kt == 0.0 || nominal_stress == 0.0) {
+        *stress = 0.0;
+        *strain = 0.0;
+        return DRAVYA_ERR_NONE;
+    }
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var ctx: i64[4];
+    ctx[0] = load64(&e);
+    ctx[1] = load64(&k);
+    ctx[2] = load64(&n);
+    ctx[3] = _drx_sqr(&w, _drx_ff(&w, kt, nominal_stress));
+    var p: f64 = f64_abs(kt * nominal_stress);
+    var g: f64 = _dravya_notch_guess(p, e, k, n);
+    var s: f64 = _drx_find(&w, &_dravya_notch_stress_cmp, &ctx, g);
+    var y: f64 = _drx_find(&w, &_dravya_notch_strain_cmp, &ctx, p / s * (p / e));
+    if ((kt < 0.0) != (nominal_stress < 0.0)) {
+        s = -s;
+        y = -y;
+    }
+    *stress = s;
+    *strain = y;
+    return DRAVYA_ERR_NONE;
+}
+
+# A guess at the notch stress, with r = x / p and c = (E / K) (p / K)^(n - 1): Newton's method in ln r on
+# ln(r^2 + c r^(n + 1)) = 0, which is convex and nearly straight. What is made of it does not depend on it.
+fn _dravya_notch_guess(p: f64, e: f64, k: f64, n: f64): f64 {
+    var lc: f64 = f64_ln(e / k) + (n - 1.0) * f64_ln(p / k);
+    var u: f64 = 0.0;                              # ln r <= 0, and <= -lc / (n + 1)
+    if (lc > 0.0) { u = -lc / (n + 1.0); }
+    var i = 0;
+    while (i < 40) {
+        var a: f64 = f64_exp(2.0 * u);
+        var b: f64 = f64_exp(lc + (n + 1.0) * u);
+        var step: f64 = f64_ln(a + b) * (a + b) / (2.0 * a + (n + 1.0) * b);
+        u = u - step;
+        if (f64_abs(step) < 0.000000000000001) { break; }
+        i = i + 1;
+    }
+    return p * f64_exp(u);
+}

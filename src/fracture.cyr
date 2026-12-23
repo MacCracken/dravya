@@ -1,0 +1,220 @@
+# fracture.cyr — stress intensity factors, fracture toughness, crack growth and the J-integral.
+#
+# A crack length a is half the length of a crack inside a body, and the whole length of one that starts at an edge.
+
+# n sqrt(pi a), for an exact n.
+fn _dravya_ki(w, n, a: f64): *DrX { return _drx_mul(w, n, _drx_sqrt(w, _drx_mulf(w, _drx_pi(w), a))); }
+
+# Mode I factor of a centre crack in an infinite plate: sigma sqrt(pi a).
+#must_use
+fn dravya_ki_center_crack_infinite(stress: f64, half_crack_length: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_dravya_ki(&w, _drx_f(&w, stress), half_crack_length));
+}
+
+# Mode I factor of a centre crack in a plate of full width W: sigma sqrt(pi a) F(l), l = 2 a / W, with Tada's refinement
+# of Feddersen's secant, F = (1 - 0.025 l^2 + 0.06 l^4) sqrt(sec(pi l / 2)) (Tada, Paris & Irwin, The Stress Analysis of
+# Cracks Handbook), good to 0.1 % for any l below 1.
+#
+# Infinite when the crack spans the plate, 2 a >= W; 0.0, with a warning, for a width that is not positive.
+#must_use
+fn dravya_ki_center_crack_finite(stress: f64, half_crack_length: f64, width: f64): f64 {
+    if (width != width || width <= 0.0) {
+        return _dravya_warn("fracture: ki_center_crack_finite: non-positive width {}, returning 0.0", width, 0.0);
+    }
+    if (half_crack_length != half_crack_length) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (half_crack_length >= 0.5 * width) { return _drx_from_bits(_DRX_INF_BITS); }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var l = _drx_div(&w, _drx_scale(&w, _drx_f(&w, half_crack_length), 1), _drx_f(&w, width));
+    var u = _drx_sqr(&w, l);
+    # (200 - 5 u + 12 u^2) / 200
+    var f = _drx_add(&w, _drx_mul(&w, _drx_sub(&w, _drx_muli(&w, u, 12), _drx_i(&w, 5)), u), _drx_i(&w, 200));
+    f = _drx_divi(&w, f, 200);
+    var s, c = _drx_sincos(&w, _drx_scale(&w, _drx_mul(&w, _drx_pi(&w), l), -1));
+    var root = _drx_sqrt(&w, _drx_div(&w, _drx_mulf(&w, _drx_pi(&w), half_crack_length), c));
+    return _drx_out(_drx_mul(&w, _drx_mulf(&w, f, stress), root));
+}
+
+# The free-surface factor of an edge crack square to the edge of a half-plane, for a uniform pull or a uniform shear, to
+# 36 decimals: 1.121522255231...
+fn _dravya_edge_factor(w): *DrX {
+    var high = _drx_i(w, _DRAVYA_EDGE_HIGH);
+    var low = _drx_i(w, _DRAVYA_EDGE_LOW);
+    var ten = _drx_i(w, 1000000000000000000);
+    return _drx_div(w, _drx_add(w, high, _drx_div(w, low, ten)), ten);
+}
+
+# Mode I factor of an edge crack in a half-plane: 1.1215 sigma sqrt(pi a). The factor is the exact solution's (Koiter),
+# where 1.2.1 had 1.12 (ADR 003).
+#must_use
+fn dravya_ki_edge_crack(stress: f64, crack_length: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_dravya_ki(&w, _drx_mulf(&w, _dravya_edge_factor(&w), stress), crack_length));
+}
+
+# Mode I factor of a penny-shaped crack of radius a inside a body: (2 / pi) sigma sqrt(pi a).
+#must_use
+fn dravya_ki_penny_crack(stress: f64, crack_radius: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var root = _drx_sqrt(&w, _drx_div(&w, _drx_f(&w, crack_radius), _drx_pi(&w)));
+    return _drx_out(_drx_scale(&w, _drx_mulf(&w, root, stress), 1));
+}
+
+# Mode I factor of two equal cracks at opposite sides of a round hole in an infinite plate under tension (Bowie):
+# sigma sqrt(pi a) F(s), s = a / (a + r), with a from the hole's edge and r its radius. F(s) = 0.5 (3 - s)(1 + 1.243
+# (1 - s)^3) (Tada, Paris & Irwin) follows Bowie's table to about 1 %; it goes to 3.36 for a short crack and to 1
+# without a hole. One crack by itself has a lower factor when it is long.
+#
+# 0.0 for a crack length that is not positive or a negative radius.
+#must_use
+fn dravya_ki_crack_at_hole(stress: f64, crack_length: f64, hole_radius: f64): f64 {
+    if (crack_length != crack_length || crack_length <= 0.0 || hole_radius < 0.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    # with b = a + r: F = (2 a + 3 r)(1000 b^3 + 1243 r^3) / (2000 b^4)
+    var b = _drx_add(&w, _drx_f(&w, crack_length), _drx_f(&w, hole_radius));
+    var b3 = _drx_mul(&w, _drx_sqr(&w, b), b);
+    var n = _drx_add(&w, _drx_scale(&w, _drx_f(&w, crack_length), 1), _drx_muli(&w, _drx_f(&w, hole_radius), 3));
+    n = _drx_mul(&w, n, _drx_add(&w, _drx_muli(&w, b3, 1000), _drx_muli(&w, _drx_powi(&w, hole_radius, 3), 1243)));
+    var f = _drx_div(&w, _drx_mulf(&w, n, stress), _drx_muli(&w, _drx_mul(&w, b3, b), 2000));
+    return _drx_out(_dravya_ki(&w, f, crack_length));
+}
+
+# Whether a crack grows at once: whether K_I has reached the toughness K_Ic.
+#must_use
+#pure
+fn dravya_fracture_check(ki: f64, fracture_toughness: f64): i64 { return ki >= fracture_toughness; }
+
+# Critical half-length of a centre crack in an infinite plate: (K_Ic / sigma)^2 / pi. For a geometry of factor Y, divide
+# by Y^2. Infinite for a stress that is not positive: pressure does not open a crack.
+#must_use
+fn dravya_critical_crack_length(stress: f64, fracture_toughness: f64): f64 {
+    if (stress <= 0.0) { return _drx_from_bits(_DRX_INF_BITS); }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d = _drx_mul(&w, _drx_pi(&w), _drx_powi(&w, stress, 2));
+    return _drx_quot(&w, _drx_powi(&w, fracture_toughness, 2), d);
+}
+
+# Stress that breaks an infinite plate with a centre crack: K_Ic / sqrt(pi a). Infinite for a length that is not
+# positive.
+#must_use
+fn dravya_fracture_stress(half_crack_length: f64, fracture_toughness: f64): f64 {
+    if (half_crack_length <= 0.0) { return _drx_from_bits(_DRX_INF_BITS); }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_quot(&w, _drx_f(&w, fracture_toughness), _dravya_ki(&w, _drx_i(&w, 1), half_crack_length));
+}
+
+# Plane-strain toughness of a critical energy release rate, in J/m^2: sqrt(E G_Ic / (1 - nu^2)). 0.0 for a modulus that
+# is not positive, a negative rate, or nu = 1 or -1.
+#must_use
+fn dravya_kic_from_energy_release(e: f64, nu: f64, critical_energy_release: f64): f64 {
+    if (e <= 0.0 || critical_energy_release < 0.0 || f64_abs(nu) == 1.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d = _drx_sub(&w, _drx_i(&w, 1), _drx_powi(&w, nu, 2));
+    return _dravya_root_ratio(&w, _drx_ff(&w, e, critical_energy_release), d);
+}
+
+# sqrt(n / d) for an n that is not negative: a NaN for a negative d, infinite for d = 0.
+fn _dravya_root_ratio(w, n: *DrX, d: *DrX): f64 {
+    if (d.cls == _DRX_FINITE && d.neg == 1 && n.cls != _DRX_ZERO) { return _drx_from_bits(_DRX_NAN_BITS); }
+    return _drx_root(w, n, d);
+}
+
+# Paris' law, the growth of a crack in one cycle: C (dK)^m. C belongs to its units: handbooks give it for dK in MPa
+# sqrt(m) and growth in m per cycle. 0.0 for a range that is not positive.
+#must_use
+fn dravya_paris_law_rate(c: f64, m: f64, delta_k: f64): f64 {
+    if (delta_k <= 0.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_drx_mulf(&w, _drx_pow(&w, _drx_f(&w, delta_k), _drx_f(&w, m)), c));
+}
+
+# Cycles that take a centre crack in an infinite plate from half-length a_i to a_f by Paris' law under a constant stress
+# range, dK = range sqrt(pi a), integrated in closed form: with e = 1 - m / 2,
+#
+#     N = (a_f^e - a_i^e) / (C (range sqrt(pi))^m e),   and for m = 2   N = ln(a_f / a_i) / (C pi range^2).
+#
+# The units are C's: with a handbook's, the range is in MPa and the lengths in m. 0.0 when a_i >= a_f; infinite when the
+# range or C is not positive, for then nothing grows; 0.0, with a warning, for lengths that are not finite or an a_i
+# that is not positive.
+#must_use
+fn dravya_paris_law_life(c: f64, m: f64, stress_range: f64, initial_crack: f64, final_crack: f64): f64 {
+    if (f64_is_finite(load64(&initial_crack)) == 0 || f64_is_finite(load64(&final_crack)) == 0
+      || initial_crack <= 0.0) {
+        return _dravya_warn("fracture: paris_law_life: invalid crack lengths a_i={}, a_f={}, returning 0.0",
+          initial_crack, final_crack);
+    }
+    if (initial_crack >= final_crack) { return 0.0; }
+    if (stress_range != stress_range || stress_range <= 0.0 || c != c || c <= 0.0) {
+        return _drx_from_bits(_DRX_INF_BITS);
+    }
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var p = _drx_f(&w, m);
+    var range = _drx_mulf(&w, _drx_sqrt(&w, _drx_pi(&w)), stress_range);
+    var k = _drx_mulf(&w, _drx_pow(&w, range, p), c);
+    var e = _drx_sub(&w, _drx_i(&w, 1), _drx_scale(&w, p, -1));
+    var n = 0;
+    if (_drx_sign(e) == 0) {
+        n = _dravya_ln_ratio(&w, initial_crack, final_crack);
+    } else {
+        n = _drx_sub(&w, _drx_pow(&w, _drx_f(&w, final_crack), e), _drx_pow(&w, _drx_f(&w, initial_crack), e));
+        n = _drx_div(&w, n, e);
+    }
+    return _drx_out(_drx_div(&w, n, k));
+}
+
+# Mode II factor of a centre crack under in-plane shear: tau sqrt(pi a).
+#must_use
+fn dravya_kii_center_crack(shear_stress: f64, half_crack_length: f64): f64 {
+    return dravya_ki_center_crack_infinite(shear_stress, half_crack_length);
+}
+
+# Mode II factor of an edge crack in a half-plane whose faces carry a uniform shear: 1.1215 tau sqrt(pi a), with the
+# exact solution's factor, which is Mode I's. Mode II factors depend much on the geometry: for another, use its own
+# solution.
+#must_use
+fn dravya_kii_edge_crack(shear_stress: f64, crack_length: f64): f64 {
+    return dravya_ki_edge_crack(shear_stress, crack_length);
+}
+
+# Mode III factor of a through crack under anti-plane shear: tau sqrt(pi a).
+#must_use
+fn dravya_kiii_through_crack(shear_stress: f64, half_crack_length: f64): f64 {
+    return dravya_ki_center_crack_infinite(shear_stress, half_crack_length);
+}
+
+# J-integral of the three modes in plane strain, the energy release rate: (K_I^2 + K_II^2) / E' + K_III^2 / (2 G), with
+# E' = E / (1 - nu^2) and G = E / (2 (1 + nu)). 0.0 for a zero modulus.
+#must_use
+fn dravya_j_integral_from_sifs(ki: f64, kii: f64, kiii: f64, e: f64, nu: f64): f64 {
+    if (e == 0.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    # ((K_I^2 + K_II^2)(1 - nu) + K_III^2)(1 + nu) / E
+    var n = _drx_mul(&w, _drx_add(&w, _drx_powi(&w, ki, 2), _drx_powi(&w, kii, 2)), _drx_gap(&w, 1.0, nu));
+    n = _drx_mul(&w, _drx_add(&w, n, _drx_powi(&w, kiii, 2)), _dravya_one_nu(&w, nu));
+    return _drx_quot(&w, n, _drx_f(&w, e));
+}
+
+# Stress intensity factor of a J-integral in plane strain: sqrt(J E / (1 - nu^2)). 0.0 for a negative J or a modulus
+# that is not positive.
+#must_use
+fn dravya_k_from_j_integral(j: f64, e: f64, nu: f64): f64 {
+    if (j < 0.0 || e <= 0.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _dravya_root_ratio(&w, _drx_ff(&w, j, e), _drx_sub(&w, _drx_i(&w, 1), _drx_powi(&w, nu, 2)));
+}
+
+# J-integral of Mode I by itself in plane strain: K_I^2 (1 - nu^2) / E.
+#must_use
+fn dravya_j_integral_mode_i(ki: f64, e: f64, nu: f64): f64 { return dravya_j_integral_from_sifs(ki, 0.0, 0.0, e, nu); }

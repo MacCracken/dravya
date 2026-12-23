@@ -1,0 +1,13 @@
+# Replays the proved rows through the Rust crate in rust-old/. scripts/conflicts/report.py runs it.
+[package]
+name = "conflicts"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dravya = { path = "../../rust-old", features = ["thermal", "soorat-compat"] }
+serde_json = "1.0.157"
+ushma = { version = "1.4.0", default-features = false, features = ["material", "numerical"] }
+
+[workspace]

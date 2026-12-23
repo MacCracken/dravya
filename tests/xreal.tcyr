@@ -1,0 +1,218 @@
+# xreal.tcyr — the exact arithmetic of src/xreal.cyr against tests/golden/kernel.txt, and what happens when it is
+# full.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "tests/truth_core.cyr"
+
+var _t_space: i64[_DRX_SPACE];
+
+# A fresh workspace.
+fn _t_open(): i64 {
+    _drx_open(&_t_space, _DRX_SPACE);
+    return &_t_space;
+}
+
+# Argument i of a row, exact.
+fn _t_x(at, i): *DrX { return _drx_f(&_t_space, _drx_from_bits(load64(at + i * 8))); }
+
+# Result i of a row.
+fn _t_put(out, i, x: f64): i64 {
+    store64(out + i * 8, load64(&x));
+    return i + 1;
+}
+
+# v as five results, each the nearest binary64 number to what those before it leave; the later ones are 0 at the ends of
+# the range. (kernel.py's `deep`: it shows 250 bits of v and not only the 53 that are rounded.)
+fn _t_deep(out, i, v: *DrX): i64 {
+    var w = &_t_space;
+    var first = v;
+    var k = 0;
+    while (k < 5) {
+        var x: f64 = _drx_out(v);
+        var b = load64(&x);
+        store64(out + (i + k) * 8, b);
+        var rest: *DrX = _drx_special(w, _DRX_ZERO, 0);
+        if ((b & _DRX_INF_BITS) != _DRX_INF_BITS && (k > 0 || (b & (_DRX_TOP - 1)) >= (1 << 60))) {
+            rest = _drx_sub(w, v, _drx_f(w, x));
+            if (rest.cls == _DRX_FINITE && _drx_mag(rest) < _drx_mag(first) - 250) {
+                rest = _drx_special(w, _DRX_ZERO, 0);
+            }
+        }
+        v = rest;
+        k = k + 1;
+    }
+    return i + 5;
+}
+
+fn _t_add(at, n, out): i64 {
+    var w = _t_open();
+    return _t_put(out, 0, _drx_out(_drx_add(w, _t_x(at, 0), _t_x(at, 1))));
+}
+fn _t_mul(at, n, out): i64 {
+    var w = _t_open();
+    return _t_put(out, 0, _drx_out(_drx_mul(w, _t_x(at, 0), _t_x(at, 1))));
+}
+fn _t_quot(at, n, out): i64 { var w = _t_open(); return _t_put(out, 0, _drx_quot(w, _t_x(at, 0), _t_x(at, 1))); }
+fn _t_sqrt(at, n, out): i64 { var w = _t_open();
+    var k = _t_deep(out, 0, _drx_sqrt(w, _t_x(at, 0)));
+    var x: f64 = _drx_root(w, _t_x(at, 0), _drx_i(w, 1));
+    if (load64(&x) != load64(out)) { return 0; }
+    return k;
+}
+fn _t_ln(at, n, out): i64 { var w = _t_open(); return _t_deep(out, 0, _drx_ln(w, _t_x(at, 0))); }
+fn _t_exp(at, n, out): i64 { var w = _t_open(); return _t_deep(out, 0, _drx_exp(w, _t_x(at, 0))); }
+fn _t_pow(at, n, out): i64 { var w = _t_open(); return _t_deep(out, 0, _drx_pow(w, _t_x(at, 0), _t_x(at, 1))); }
+
+fn _t_quot2(at, n, out): i64 {
+    var w = _t_open();
+    var b = _t_x(at, 1);
+    var d = _t_x(at, 3);
+    var num = _drx_add(w, _drx_mul(w, _t_x(at, 0), d), _drx_mul(w, _t_x(at, 2), b));
+    return _t_put(out, 0, _drx_quot(w, num, _drx_mul(w, b, d)));
+}
+
+# a (e i - f h)
+fn _t_minor(at, a, e, i, f, h): *DrX {
+    var w = &_t_space;
+    var m = _drx_sub(w, _drx_mul(w, _t_x(at, e), _t_x(at, i)), _drx_mul(w, _t_x(at, f), _t_x(at, h)));
+    return _drx_mul(w, _t_x(at, a), m);
+}
+
+fn _t_det3(at, n, out): i64 {
+    var w = _t_open();
+    var s = _drx_sub(w, _t_minor(at, 0, 4, 8, 5, 7), _t_minor(at, 1, 3, 8, 5, 6));
+    return _t_put(out, 0, _drx_out(_drx_add(w, s, _t_minor(at, 2, 3, 7, 4, 6))));
+}
+
+fn _t_sincos(at, n, out): i64 {
+    var w = _t_open();
+    var s, c = _drx_sincos(w, _t_x(at, 0));
+    return _t_deep(out, _t_deep(out, 0, s), c);
+}
+
+# The function a corpus name stands for, or 0.
+fn _t_find(name: cstring): i64 {
+    if (streq(name, "x_add") == 1) { return &_t_add; }
+    if (streq(name, "x_mul") == 1) { return &_t_mul; }
+    if (streq(name, "x_quot") == 1) { return &_t_quot; }
+    if (streq(name, "x_quot2") == 1) { return &_t_quot2; }
+    if (streq(name, "x_det3") == 1) { return &_t_det3; }
+    if (streq(name, "x_det3n") == 1) { return &_t_det3; }
+    if (streq(name, "x_sqrt") == 1) { return &_t_sqrt; }
+    if (streq(name, "x_ln") == 1) { return &_t_ln; }
+    if (streq(name, "x_exp") == 1) { return &_t_exp; }
+    if (streq(name, "x_pow") == 1) { return &_t_pow; }
+    if (streq(name, "x_sincos") == 1) { return &_t_sincos; }
+    return 0;
+}
+
+# A workspace with no room gives a NaN and leaves the words after it alone.
+fn test_full(): i64 {
+    test_group("a full workspace");
+    var w: i64[64];
+    var i = 0;
+    while (i < 64) { w[i] = 0x5555; i = i + 1; }
+    _drx_open(&w, 40);
+    var a = _drx_i(&w, 3);
+    i = 0;
+    while (i < 50) { a = _drx_mul(&w, a, a); i = i + 1; }
+    assert_eq(w[2], 1, "it says that it was full");
+    var x: f64 = _drx_out(a);
+    assert_eq(load64(&x), _DRX_NAN_BITS, "the result is the one NaN");
+    var clean = 1;
+    i = 40;
+    while (i < 64) { if (w[i] != 0x5555) { clean = 0; } i = i + 1; }
+    assert_eq(clean, 1, "nothing is written past the end");
+    return 0;
+}
+
+# The sign of the number at `ctx` less x.
+fn _t_known(ctx, w, x): i64 { return _drx_cmp(w, load64(ctx), x); }
+
+# The search finds a number from any guess: its own value, the other sign, 0, the ends of the range and a NaN.
+fn test_find(): i64 {
+    test_group("the search");
+    var w = _t_open();
+    var known: f64[8];
+    known[0] = 0.0;
+    known[1] = 1.0;
+    known[2] = -12.75;
+    known[3] = _drx_from_bits(1);
+    known[4] = _drx_from_bits(0x7FEFFFFFFFFFFFFF);
+    known[5] = _drx_from_bits(0xFFEFFFFFFFFFFFFF);
+    known[6] = _drx_from_bits(0xC35126C5B2F28DE3);
+    known[7] = _drx_from_bits(_DRX_NAN_BITS);
+    var ctx = 0;
+    var wrong = 0;
+    var i = 0;
+    while (i < 7) {
+        ctx = _drx_f(w, known[i]);
+        var j = 0;
+        while (j < 8) {
+            var x: f64 = _drx_find(w, &_t_known, &ctx, known[j]);
+            if (load64(&x) != load64(&known + i * 8)) { wrong = wrong + 1; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    assert_eq(wrong, 0, "seven numbers from eight guesses each");
+    # the middle of two numbers goes to the even one, and past the largest by half a unit is infinite
+    ctx = _drx_word(w, 0, (1 << 53) + 1, 0);
+    var x: f64 = _drx_find(w, &_t_known, &ctx, 1.0);
+    assert_eq(load64(&x), 0x4340000000000000, "2^53 + 1 is 2^53");
+    ctx = _drx_word(w, 0, (1 << 53) + 3, 0);
+    x = _drx_find(w, &_t_known, &ctx, 1.0);
+    assert_eq(load64(&x), 0x4340000000000002, "2^53 + 3 is 2^53 + 4");
+    ctx = _drx_word(w, 1, (1 << 54) - 1, 970);
+    x = _drx_find(w, &_t_known, &ctx, 1.0);
+    assert_eq(load64(&x), 0xFFF0000000000000, "half a unit past the largest");
+    return 0;
+}
+
+# The rules at the infinities and NaN, and that a zero has no sign.
+fn test_special(): i64 {
+    test_group("the special values");
+    var w = _t_open();
+    var inf = _drx_f(w, _drx_from_bits(_DRX_INF_BITS));
+    var none = _drx_f(w, _drx_from_bits(0xFFF8000000000001));
+    var zero = _drx_f(w, -0.0);
+    var one = _drx_i(w, 1);
+    var x: f64 = _drx_out(none);
+    assert_eq(load64(&x), _DRX_NAN_BITS, "any NaN comes out as one");
+    x = _drx_out(zero);
+    assert_eq(load64(&x), 0, "-0 is 0");
+    x = _drx_out(_drx_sub(w, inf, inf));
+    assert_eq(load64(&x), _DRX_NAN_BITS, "inf - inf");
+    x = _drx_out(_drx_mul(w, inf, zero));
+    assert_eq(load64(&x), _DRX_NAN_BITS, "inf * 0");
+    x = _drx_quot(w, _drx_neg(w, one), zero);
+    assert_eq(load64(&x), 0xFFF0000000000000, "-1 / 0");
+    x = _drx_quot(w, one, inf);
+    assert_eq(load64(&x), 0, "1 / inf");
+    x = _drx_out(_drx_exp(w, _drx_neg(w, inf)));
+    assert_eq(load64(&x), 0, "e^-inf");
+    x = _drx_out(_drx_ln(w, zero));
+    assert_eq(load64(&x), 0xFFF0000000000000, "ln 0");
+    x = _drx_out(_drx_ln(w, _drx_neg(w, one)));
+    assert_eq(load64(&x), _DRX_NAN_BITS, "ln -1");
+    x = _drx_out(_drx_sqrt(w, _drx_neg(w, one)));
+    assert_eq(load64(&x), _DRX_NAN_BITS, "sqrt -1");
+    assert_eq(_drx_cmp(w, none, one), 2, "a NaN has no order");
+    assert_eq(_drx_cmp(w, _drx_neg(w, inf), one), -1, "-inf < 1");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    test_group("the kernel's truth");
+    assert_gt(truth_file("tests/golden/kernel.txt", &_t_find), 4000, "rows");
+    test_special();
+    test_find();
+    test_full();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

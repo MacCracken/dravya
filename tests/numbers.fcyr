@@ -1,0 +1,332 @@
+# numbers.fcyr — random bits and random signals through the library's functions, under `cyrius fuzz --poison=ab
+# --bounds`.
+#
+# The proved rows (ADR 002) say what the results are; this says that nothing else happens: every call returns, a finite
+# argument never gives a NaN (which is also what a workspace that was too small would give), a NaN is always the one
+# NaN, and nothing is written past a result's end.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+
+var state = 0x2545F4914F6CDD1D;
+var bad = 0;
+
+# The next 64 pseudo-random bits (xorshift64*).
+fn roll(): i64 {
+    state = state ^ (state >> 12);
+    state = state ^ (state << 25);
+    state = state ^ (state >> 27);
+    return state * 0x2545F4914F6CDD1D;
+}
+
+# A number from 0 to n - 1.
+fn below(n): i64 { return (roll() >> 1) % n; }
+
+# Counts a property that does not hold, and names it.
+fn want(ok, what: cstring, whose: cstring): i64 {
+    if (ok == 1) { return 0; }
+    bad = bad + 1;
+    if (bad <= 40) {
+        print(whose, strlen(whose));
+        print(": ", 2);
+        println(what);
+    }
+    return 0;
+}
+
+var EDGES: i64[12] = { 0, 1 << 63, 1, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x7FEFFFFFFFFFFFFF, 0x3FF0000000000000,
+    0xBFF0000000000000,
+    0x3FE0000000000000, 0x3FEFFFFFFFFFFFFF, 0x4000000000000000, 0xFFEFFFFFFFFFFFFF };
+
+# The bits of a finite binary64: of any size, near 1, of an engineer's size, or one at an edge.
+fn finite(): i64 {
+    var b = roll();
+    var kind = below(8);
+    if (kind == 0) { return EDGES[below(12)]; }
+    if (kind == 1) { b = (b & 0x800FFFFFFFFFFFFF) | ((983 + below(80)) << 52); }
+    if (kind >= 2 && kind < 6) { b = (b & 0x000FFFFFFFFFFFFF) | ((1000 + below(60)) << 52); }
+    if (((b >> 52) & 2047) == 2047) { b = b ^ (1 << 62); }
+    return b;
+}
+
+fn is_nan(b): i64 { return (b & 0x7FFFFFFFFFFFFFFF) > 0x7FF0000000000000; }
+
+# f of the first n words at a, which are an f64 each.
+fn call(f, a, n): i64 {
+    var b = load64(a);
+    var c = load64(a + 8);
+    var d = load64(a + 16);
+    var e = load64(a + 24);
+    if (n == 1) { return fncall1(f, b); }
+    if (n == 2) { return fncall2(f, b, c); }
+    if (n == 3) { return fncall3(f, b, c, d); }
+    if (n == 4) { return fncall4(f, b, c, d, e); }
+    if (n == 5) { return fncall5(f, b, c, d, e, load64(a + 32)); }
+    return fncall6(f, b, c, d, e, load64(a + 32), load64(a + 40));
+}
+
+# A function of n numbers that gives one. `roots` is 1 for one with a root or a power of an argument, which has no value
+# where that is negative, so that only positive arguments must give a number; and 2 when Poisson's ratio may do that
+# too.
+fn number(name: cstring, f, n, roots): i64 {
+    var a: i64[6];
+    var round = 0;
+    while (round < 1500) {
+        var k = 0;
+        while (k < 6) {
+            a[k] = finite();
+            if (roots > 0) { a[k] = a[k] & 0x7FFFFFFFFFFFFFFF; }
+            k = k + 1;
+        }
+        var y = call(f, &a, n);
+        want(is_nan(y) == 0 || roots == 2, "NaN from numbers", name);
+        want(call(f, &a, n) == y, "another result the second time", name);
+        a[below(n)] = 0x7FF0000000000001 ^ (roll() & 0x800FFFFFFFFFFFFF);
+        y = call(f, &a, n);
+        want(is_nan(y) == 0 || y == _DRX_NAN_BITS, "another NaN", name);
+        a[below(n)] = _DRX_INF_BITS | (roll() & (1 << 63));
+        y = call(f, &a, n);
+        want(is_nan(y) == 0 || y == _DRX_NAN_BITS, "another NaN", name);
+        round = round + 1;
+    }
+    return 0;
+}
+
+# A function of a tensor.
+fn tensor(name: cstring, f): i64 {
+    var a: i64[6];
+    var round = 0;
+    while (round < 1500) {
+        var k = 0;
+        while (k < 6) { a[k] = finite(); k = k + 1; }
+        var y = fncall1(f, &a);
+        want(is_nan(y) == 0, "NaN from numbers", name);
+        round = round + 1;
+    }
+    return 0;
+}
+
+const FENCE = 0x5A5A1234A5A54321;
+
+# Calls `f` with `n` finite numbers at its first argument and an array for `cells` numbers at its second, or with the
+# numbers themselves when there are two or three.
+fn array_of(name: cstring, f, n, by_value, cells, rounds): i64 {
+    var a: i64[64];
+    var out: i64[64];
+    var round = 0;
+    while (round < rounds) {
+        var k = 0;
+        while (k < n) { a[k] = finite(); k = k + 1; }
+        k = 0;
+        while (k < 64) { out[k] = FENCE; k = k + 1; }
+        if (by_value == 2) { fncall3(f, a[0], a[1], &out); }
+        elif (by_value == 1) { fncall3(f, &a, a[n - 1], &out); }
+        else { fncall2(f, &a, &out); }
+        k = 0;
+        while (k < 64) {
+            if (k < cells) { want(is_nan(out[k]) == 0 && out[k] != FENCE, "a NaN or nothing in a cell", name); }
+            else { want(out[k] == FENCE, "a write past the end", name); }
+            k = k + 1;
+        }
+        round = round + 1;
+    }
+    return 0;
+}
+
+# A laminate of random plies: its matrix, the inverse and the stresses.
+fn laminate(rounds): i64 {
+    var plies: i64[11 * 5];
+    var abd: i64[28];
+    var inverse: i64[28];
+    var stresses: i64[25];
+    var loads: i64[6];
+    var round = 0;
+    while (round < rounds) {
+        var n = 1 + below(4);
+        var k = 0;
+        while (k < 11 * n) { plies[k] = finite(); k = k + 1; }
+        k = 0;
+        while (k < 6) { loads[k] = finite(); k = k + 1; }
+        abd[27] = FENCE;
+        inverse[27] = FENCE;
+        stresses[6 * n] = FENCE;
+        dravya_abd_matrix(_dravya_ply(&plies, 0), n, &abd);
+        k = 0;
+        while (k < 27) { want(is_nan(abd[k]) == 0, "a NaN", "abd_matrix"); k = k + 1; }
+        var some = dravya_abd_inverse(&abd, &inverse);
+        want(some == 0 || some == 1, "neither yes nor no", "abd_inverse");
+        some = dravya_laminate_ply_stresses(_dravya_ply(&plies, 0), n, &loads, &loads + 24, _ply_stress(&stresses));
+        want(some == 0 || some == 1, "neither yes nor no", "laminate_ply_stresses");
+        want(abd[27] == FENCE && inverse[27] == FENCE && stresses[6 * n] == FENCE, "a write past the end", "laminate");
+        round = round + 1;
+    }
+    return 0;
+}
+
+fn _ply_stress(p): *DravyaPlyStress { return p; }
+
+# Rainflow counting of a random signal: no more cycles than points, and no range that is a NaN or negative.
+fn signals(rounds): i64 {
+    var s: i64[40];
+    var peaks: DravyaBuf;
+    var cycles: DravyaBuf;
+    dravya_buf_init(&peaks, 0);
+    dravya_buf_init(&cycles, 0);
+    var round = 0;
+    while (round < rounds) {
+        var n = below(41);
+        var k = 0;
+        while (k < n) {
+            s[k] = finite();
+            if (k > 0 && below(6) == 0) { s[k] = s[k - 1]; }
+            if (below(200) == 0) { s[k] = _DRX_NAN_BITS; }
+            k = k + 1;
+        }
+        peaks.len = 0;
+        want(dravya_extract_turning_points(&s, n, &peaks) == DRAVYA_ERR_NONE, "an error", "extract_turning_points");
+        want(peaks.len <= n, "more points than there were", "extract_turning_points");
+        var which = 0;
+        while (which < 2) {
+            cycles.len = 0;
+            var e = DRAVYA_ERR_NONE;
+            if (which == 0) { e = dravya_rainflow_count(peaks.ptr, peaks.len, &cycles); }
+            else { e = dravya_rainflow_count_periodic(peaks.ptr, peaks.len, &cycles); }
+            want(e == DRAVYA_ERR_NONE, "an error", "rainflow_count");
+            want(cycles.len <= n, "more cycles than points", "rainflow_count");
+            k = 0;
+            while (k < cycles.len) {
+                var range: f64 = load64(cycles.ptr + 24 * k);
+                want(range >= 0.0, "a range below 0", "rainflow_count");
+                k = k + 1;
+            }
+            which = which + 1;
+        }
+        round = round + 1;
+    }
+    dravya_buf_drop(&peaks);
+    dravya_buf_drop(&cycles);
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    number("hookes_law", &dravya_hookes_law, 2, 0);
+    number("bulk_modulus", &dravya_bulk_modulus, 2, 0);
+    number("shear_modulus", &dravya_shear_modulus, 2, 0);
+    number("lame_lambda", &dravya_lame_lambda, 2, 0);
+    number("strain_from_stress", &dravya_strain_from_stress, 2, 0);
+    number("youngs_from_shear", &dravya_youngs_from_shear, 2, 0);
+    number("youngs_from_bulk_shear", &dravya_youngs_from_bulk_shear, 2, 0);
+    number("poisson_from_bulk_shear", &dravya_poisson_from_bulk_shear, 2, 0);
+    number("plane_stress_modulus", &dravya_plane_stress_modulus, 2, 0);
+    number("plane_strain_modulus", &dravya_plane_strain_modulus, 2, 0);
+    number("p_wave_modulus", &dravya_p_wave_modulus, 2, 0);
+    number("poisson_from_youngs_shear", &dravya_poisson_from_youngs_shear, 2, 0);
+    number("engineering_strain", &dravya_engineering_strain, 2, 0);
+    number("true_strain", &dravya_true_strain, 2, 0);
+    number("cantilever_deflection", &dravya_cantilever_deflection, 4, 0);
+    number("cantilever_deflection_udl", &dravya_cantilever_deflection_udl, 4, 0);
+    number("simply_supported_deflection", &dravya_simply_supported_deflection, 4, 0);
+    number("simply_supported_deflection_udl", &dravya_simply_supported_deflection_udl, 4, 0);
+    number("fixed_fixed_deflection", &dravya_fixed_fixed_deflection, 4, 0);
+    number("bending_stress", &dravya_bending_stress, 3, 0);
+    number("shear_stress_beam", &dravya_shear_stress_beam, 4, 0);
+    number("torsional_stress", &dravya_torsional_stress, 3, 0);
+    number("angle_of_twist", &dravya_angle_of_twist, 4, 0);
+    number("euler_buckling_load", &dravya_euler_buckling_load, 3, 0);
+    number("moment_of_inertia_rect", &dravya_moment_of_inertia_rect, 2, 0);
+    number("moment_of_inertia_circle", &dravya_moment_of_inertia_circle, 1, 0);
+    number("moment_of_inertia_hollow_circle", &dravya_moment_of_inertia_hollow_circle, 2, 0);
+    number("moment_of_inertia_hollow_rect", &dravya_moment_of_inertia_hollow_rect, 4, 0);
+    number("polar_moment_circle", &dravya_polar_moment_circle, 1, 0);
+    number("polar_moment_hollow_circle", &dravya_polar_moment_hollow_circle, 2, 0);
+    number("section_modulus_rect", &dravya_section_modulus_rect, 2, 0);
+    number("section_modulus_circle", &dravya_section_modulus_circle, 1, 0);
+    number("ramberg_osgood_strain", &dravya_ramberg_osgood_strain, 4, 0);
+    number("basquin_cycles", &dravya_basquin_cycles, 3, 1);
+    number("basquin_cycles_reversals", &dravya_basquin_cycles_reversals, 3, 1);
+    number("endurance_limit_estimate", &dravya_endurance_limit_estimate, 1, 0);
+    number("goodman_correction", &dravya_goodman_correction, 3, 0);
+    number("gerber_correction", &dravya_gerber_correction, 3, 0);
+    number("soderberg_correction", &dravya_soderberg_correction, 3, 0);
+    number("stress_ratio", &dravya_stress_ratio, 2, 0);
+    number("coffin_manson_strain", &dravya_coffin_manson_strain, 6, 0);
+    number("coffin_manson_transition_life", &dravya_coffin_manson_transition_life, 5, 1);
+    number("marin_surface_factor", &dravya_marin_surface_factor, 3, 1);
+    number("marin_size_factor", &dravya_marin_size_factor, 1, 0);
+    number("marin_reliability_factor", &dravya_marin_reliability_factor, 1, 0);
+    number("neuber_product", &dravya_neuber_product, 3, 0);
+    number("ki_center_crack_infinite", &dravya_ki_center_crack_infinite, 2, 1);
+    number("ki_center_crack_finite", &dravya_ki_center_crack_finite, 3, 1);
+    number("ki_edge_crack", &dravya_ki_edge_crack, 2, 1);
+    number("ki_penny_crack", &dravya_ki_penny_crack, 2, 1);
+    number("ki_crack_at_hole", &dravya_ki_crack_at_hole, 3, 0);
+    number("critical_crack_length", &dravya_critical_crack_length, 2, 0);
+    number("fracture_stress", &dravya_fracture_stress, 2, 0);
+    number("kic_from_energy_release", &dravya_kic_from_energy_release, 3, 2);
+    number("paris_law_rate", &dravya_paris_law_rate, 3, 0);
+    number("paris_law_life", &dravya_paris_law_life, 5, 0);
+    number("kii_center_crack", &dravya_kii_center_crack, 2, 1);
+    number("kii_edge_crack", &dravya_kii_edge_crack, 2, 1);
+    number("kiii_through_crack", &dravya_kiii_through_crack, 2, 1);
+    number("j_integral_from_sifs", &dravya_j_integral_from_sifs, 5, 0);
+    number("k_from_j_integral", &dravya_k_from_j_integral, 3, 2);
+    number("j_integral_mode_i", &dravya_j_integral_mode_i, 3, 0);
+    number("bone_density_to_youngs_modulus", &dravya_bone_density_to_youngs_modulus, 1, 0);
+    number("bone_density_to_yield_strength", &dravya_bone_density_to_yield_strength, 1, 0);
+    number("muscle_force_to_tendon_stress", &dravya_muscle_force_to_tendon_stress, 2, 0);
+    number("tendon_strain_to_force", &dravya_tendon_strain_to_force, 3, 0);
+    number("bone_safety_factor", &dravya_bone_safety_factor, 2, 0);
+    number("impact_to_fracture_volume", &dravya_impact_to_fracture_volume, 2, 0);
+    number("collision_to_contact_stress", &dravya_collision_to_contact_stress, 2, 0);
+    number("velocity_to_strain_rate", &dravya_velocity_to_strain_rate, 2, 0);
+    number("temperature_to_thermal_strain", &dravya_temperature_to_thermal_strain, 2, 0);
+    number("thermal_gradient_to_stress", &dravya_thermal_gradient_to_stress, 4, 0);
+    number("e_field_to_piezo_stress", &dravya_e_field_to_piezo_stress, 2, 0);
+    number("magnetic_to_magnetostrictive_strain", &dravya_magnetic_to_magnetostrictive_strain, 3, 0);
+    number("grain_size_to_toughness_scale", &dravya_grain_size_to_toughness_scale, 1, 0);
+    tensor("stress_hydrostatic", &dravya_stress_hydrostatic);
+    tensor("stress_i1", &dravya_stress_i1);
+    tensor("stress_i2", &dravya_stress_i2);
+    tensor("stress_i3", &dravya_stress_i3);
+    tensor("stress_j2", &dravya_stress_j2);
+    tensor("stress_von_mises", &dravya_stress_von_mises);
+    tensor("stress_octahedral_shear", &dravya_stress_octahedral_shear);
+    tensor("stress_max_shear", &dravya_stress_max_shear);
+    tensor("strain_volumetric", &dravya_strain_volumetric);
+    tensor("strain_effective", &dravya_strain_effective);
+    array_of("stiffness_matrix", &dravya_stiffness_matrix, 2, 2, 36, 100);
+    array_of("compliance_matrix", &dravya_compliance_matrix, 2, 2, 36, 100);
+    array_of("orthotropic_stiffness_matrix", &dravya_orthotropic_stiffness_matrix, 9, 0, 36, 100);
+    array_of("lamina_stiffness_matrix", &dravya_lamina_stiffness_matrix, 9, 0, 9, 200);
+    array_of("lamina_transformed_stiffness", &dravya_lamina_transformed_stiffness, 10, 1, 9, 100);
+    array_of("stress_principal_stresses", &dravya_stress_principal_stresses, 6, 0, 3, 300);
+    laminate(100);
+    signals(2000);
+    if (bad > 0) {
+        print_num(bad);
+        println(" properties do not hold");
+        return 1;
+    }
+    println("fuzz: ok");
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

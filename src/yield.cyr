@@ -1,0 +1,93 @@
+# yield.cyr — yield criteria: von Mises, Tresca and Drucker-Prager, and safety factors.
+#
+# A check compares the exact stress with the exact strength, so a stress that is exactly at yield is at yield. Anything
+# compared with a NaN is not.
+
+# Whether the von Mises stress is at or beyond the yield strength.
+#must_use
+fn dravya_von_mises_check(s: *DravyaStress, yield_strength: f64): i64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var six: *DrX = _dravya_six_j2(&w, s);
+    if (six.cls == _DRX_NAN || yield_strength != yield_strength) { return 0; }
+    if (yield_strength <= 0.0) { return 1; }
+    var c = _drx_cmp(&w, six, _drx_scale(&w, _drx_powi(&w, yield_strength, 2), 1));
+    return c == 0 || c == 1;
+}
+
+# Whether the largest shear stress is at or beyond half the yield strength.
+#must_use
+fn dravya_tresca_check(s: *DravyaStress, yield_strength: f64): i64 {
+    if (_dravya_six_finite(s) == 0 || yield_strength != yield_strength) { return 0; }
+    if (yield_strength <= 0.0) { return 1; }
+    if (f64_is_infinite(load64(&yield_strength)) == 1) { return 0; }
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var ctx: i64[2];
+    _dravya_spread(&w, s, &ctx);
+    return _dravya_spread_cmp(&ctx, &w, _drx_i(&w, 1), _drx_f(&w, yield_strength)) >= 0;
+}
+
+# Von Mises safety factor: yield strength / von Mises stress; infinite when there is no shear at all.
+#must_use
+fn dravya_safety_factor(s: *DravyaStress, yield_strength: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var six: *DrX = _dravya_six_j2(&w, s);
+    if (six.cls == _DRX_ZERO) { return _drx_from_bits(_DRX_INF_BITS); }
+    var f: f64 = _drx_root(&w, _drx_scale(&w, _drx_powi(&w, yield_strength, 2), 1), six);
+    if (yield_strength < 0.0) { return -f; }
+    return f;
+}
+
+# The sign of y / D - x for a positive y, with `ctx` from _dravya_spread and then y.
+fn _dravya_tresca_factor_cmp(ctx, w, x): i64 {
+    if (_drx_sign(x) <= 0) { return 1; }
+    return 0 - _dravya_spread_cmp(ctx, w, x, load64(ctx + 16));
+}
+
+# Tresca safety factor: (yield strength / 2) / largest shear stress; infinite when there is no shear at all.
+#must_use
+fn dravya_safety_factor_tresca(s: *DravyaStress, yield_strength: f64): f64 {
+    if (_dravya_six_finite(s) == 0 || f64_is_finite(load64(&yield_strength)) == 0) {
+        return _drx_fdiv(0.5 * yield_strength, dravya_stress_max_shear(s));
+    }
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var ctx: i64[3];
+    _dravya_spread(&w, s, &ctx);
+    if (_drx_sign(ctx[0]) == 0) { return _drx_from_bits(_DRX_INF_BITS); }
+    if (yield_strength == 0.0) { return 0.0; }
+    var y: f64 = f64_abs(yield_strength);
+    ctx[2] = _drx_f(&w, y);
+    var f: f64 = _drx_find(&w, &_dravya_tresca_factor_cmp, &ctx, y / _dravya_spread_guess(s));
+    if (yield_strength < 0.0) { return -f; }
+    return f;
+}
+
+# Drucker-Prager yield check, for concrete, rock and soil: whether sqrt(J2) + alpha I1 - k >= 0. For a friction angle
+# phi and a cohesion c, alpha = 2 sin(phi) / (sqrt(3) (3 - sin(phi))) and k = 6 c cos(phi) / (sqrt(3) (3 - sin(phi))),
+# which dravya_drucker_prager_from_mohr_coulomb gives.
+#must_use
+fn dravya_drucker_prager_check(s: *DravyaStress, alpha: f64, k: f64): i64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var six: *DrX = _dravya_six_j2(&w, s);
+    var rest: *DrX = _drx_sub(&w, _drx_f(&w, k), _drx_mulf(&w, _dravya_i1(&w, s), alpha));
+    if (six.cls == _DRX_NAN || rest.cls == _DRX_NAN) { return 0; }
+    if (_drx_sign(rest) <= 0) { return 1; }
+    var c = _drx_cmp(&w, six, _drx_muli(&w, _drx_sqr(&w, rest), 6));
+    return c == 0 || c == 1;
+}
+
+# Drucker-Prager's alpha and k from Mohr-Coulomb's friction angle, in radians, and cohesion: the cone through the outer
+# corners, which matches triaxial compression.
+fn dravya_drucker_prager_from_mohr_coulomb(friction_angle: f64, cohesion: f64): (f64, f64) {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var s, c = _drx_sincos(&w, _drx_f(&w, friction_angle));
+    var d = _drx_mul(&w, _drx_sqrt(&w, _drx_i(&w, 3)), _drx_sub(&w, _drx_i(&w, 3), s));
+    var alpha: f64 = _drx_out(_drx_div(&w, _drx_scale(&w, s, 1), d));
+    var k: f64 = _drx_out(_drx_div(&w, _drx_muli(&w, _drx_mulf(&w, c, cohesion), 6), d));
+    return (alpha, k);
+}

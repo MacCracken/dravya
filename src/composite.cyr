@@ -1,0 +1,1029 @@
+# composite.cyr — laminates: the stiffness of a ply, classical laminate theory, ply failure criteria and progressive
+# failure.
+#
+# A ply's own directions are 1, along the fibers, and 2, across them; the laminate's are x and y. Strains are
+# (epsilon_x, epsilon_y, gamma_xy), with engineering shear. A 3x3 matrix is nine f64s, row by row.
+
+# A unidirectional lamina: moduli and strengths in Pa, the compressive strengths as positive numbers.
+struct DravyaLamina { e1: f64; e2: f64; g12: f64; nu12: f64; xt: f64; xc: f64; yt: f64; yc: f64; s12: f64; }
+
+const _DRAVYA_LAMINA_SIZE = 72;
+
+fn _dravya_lamina_put(l: *DravyaLamina, e1: f64, e2: f64, g12: f64, nu12: f64): i64 {
+    l.e1 = e1;
+    l.e2 = e2;
+    l.g12 = g12;
+    l.nu12 = nu12;
+    return DRAVYA_ERR_NONE;
+}
+
+fn _dravya_lamina_strengths(l: *DravyaLamina, xt: f64, xc: f64, yt: f64, yc: f64, s12: f64): i64 {
+    l.xt = xt;
+    l.xc = xc;
+    l.yt = yt;
+    l.yc = yc;
+    l.s12 = s12;
+    return DRAVYA_ERR_NONE;
+}
+
+# Carbon/epoxy T300/BSL914C, as the World-Wide Failure Exercise gives it (Soden, Hinton & Kaddour, Compos. Sci. Technol.
+# 58, 1998).
+fn dravya_lamina_carbon_epoxy(l: *DravyaLamina): i64 {
+    _dravya_lamina_put(l, 138000000000.0, 11000000000.0, 5500000000.0, 0.28);
+    return _dravya_lamina_strengths(l, 1500000000.0, 900000000.0, 27000000.0, 200000000.0, 80000000.0);
+}
+
+# A usual E-glass/epoxy.
+fn dravya_lamina_glass_epoxy(l: *DravyaLamina): i64 {
+    _dravya_lamina_put(l, 39000000000.0, 8600000000.0, 3800000000.0, 0.28);
+    return _dravya_lamina_strengths(l, 1080000000.0, 620000000.0, 39000000.0, 128000000.0, 89000000.0);
+}
+
+# Minor Poisson's ratio: nu21 = nu12 E2 / E1. 0.0 for E1 = 0.
+#must_use
+fn dravya_lamina_nu21(l: *DravyaLamina): f64 {
+    if (l.e1 == 0.0) { return 0.0; }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_quot(&w, _drx_ff(&w, l.nu12, l.e2), _drx_f(&w, l.e1));
+}
+
+# E1 - nu12^2 E2, which is E1 (1 - nu12 nu21).
+fn _dravya_lamina_left(w, l: *DravyaLamina): *DrX {
+    return _drx_sub(w, _drx_f(w, l.e1), _drx_mulf(w, _drx_powi(w, l.nu12, 2), l.e2));
+}
+
+# DRAVYA_ERR_INVALID_PARAMETER, naming the first bad field, unless the moduli and the strengths are positive and finite
+# and nu12^2 E2 / E1 < 1.
+#must_use
+fn dravya_lamina_validate(l: *DravyaLamina, err: *DravyaError): i64 {
+    var fields = l;
+    var names = "e1\0e2\0g12\0nu12\0xt\0xc\0yt\0yc\0s12\0";
+    var k = 0;
+    while (k < 9) {
+        var x: f64 = load64(fields + 8 * k);
+        if (k != 3 && (f64_is_finite(load64(&x)) == 0 || x <= 0.0)) {
+            return _dravya_bad(err, names, x, "must be positive and finite");
+        }
+        names = names + strlen(names) + 1;
+        k = k + 1;
+    }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var nu: f64 = l.nu12;
+    if (f64_is_finite(load64(&nu)) == 0 || _drx_sign(_dravya_lamina_left(&w, l)) <= 0) {
+        return _dravya_bad(err, "nu12", l.nu12, "requires nu12^2 * E2/E1 < 1");
+    }
+    return DRAVYA_ERR_NONE;
+}
+
+# Stiffness of a ply ---------------------------------------------------------------------------------------------------
+
+# The reduced stiffnesses times d, exact: Q11 d, Q12 d, Q22 d, Q66 d and d itself, as five numbers' addresses at `q`,
+# with d = E1 - nu12^2 E2, Q11 = E1^2 / d, Q12 = nu12 E1 E2 / d, Q22 = E1 E2 / d and Q66 = G12. A ply with E1 = 0 has no
+# coupling, and then d is 1, Q22 is E2 and the others but Q66 are 0. All but d are 0, with a warning, for a ply that
+# cannot be.
+fn _dravya_lamina_q(w, l: *DravyaLamina, q: *i64): i64 {
+    var nothing = _drx_i(w, 0);
+    q[0] = nothing;
+    q[1] = nothing;
+    q[2] = nothing;
+    q[3] = nothing;
+    q[4] = _drx_i(w, 1);
+    if (l.e1 < 0.0 || l.e2 < 0.0 || l.g12 < 0.0) {
+        _dravya_warn("composite: lamina: negative modulus, returning zeros", 0.0, 0.0);
+        return 0;
+    }
+    if (l.e1 == 0.0) {
+        q[2] = _drx_f(w, l.e2);
+        q[3] = _drx_f(w, l.g12);
+        return 0;
+    }
+    var d: *DrX = _dravya_lamina_left(w, l);
+    if (d.cls == _DRX_NAN || _drx_sign(d) <= 0) {
+        _dravya_warn("composite: lamina: inadmissible Poisson ratio nu12={}, returning zeros", l.nu12, 0.0);
+        return 0;
+    }
+    var both = _drx_ff(w, l.e1, l.e2);
+    q[0] = _drx_powi(w, l.e1, 2);
+    q[1] = _drx_mulf(w, both, l.nu12);
+    q[2] = both;
+    q[3] = _drx_mulf(w, d, l.g12);
+    q[4] = d;
+    return 0;
+}
+
+# Reduced stiffness Q of a ply in its own directions, (sigma1, sigma2, tau12) = Q (epsilon1, epsilon2, gamma12) in plane
+# stress, into nine f64s: Q11 = E1 / (1 - nu12 nu21), Q22 = E2 / (1 - nu12 nu21), Q12 = nu12 Q22 and Q66 = G12.
+#
+# All zeros, with a warning, for a negative modulus or nu12 nu21 >= 1. A modulus may be 0, for a ply that has failed:
+# with E1 = 0 nothing couples the two directions, so Q12 is 0 as well (1.2.1 left nu12 E2 there).
+fn dravya_lamina_stiffness_matrix(l: *DravyaLamina, out: *f64): i64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var q: i64[5];
+    _dravya_lamina_q(&w, l, &q);
+    var i = 0;
+    while (i < 9) { out[i] = 0.0; i = i + 1; }
+    out[0] = _drx_quot(&w, q[0], q[4]);
+    out[1] = _drx_quot(&w, q[1], q[4]);
+    out[3] = out[1];
+    out[4] = _drx_quot(&w, q[2], q[4]);
+    out[8] = _drx_quot(&w, q[3], q[4]);
+    return 0;
+}
+
+# The place among 11, 12, 22, 16, 26 and 66 of entry `i` of a symmetric 3x3 matrix.
+#must_use
+#pure
+fn _dravya_sym(i): i64 {
+    match i {
+        0 => { return 0; }
+        1 => { return 1; }
+        2 => { return 3; }
+        3 => { return 1; }
+        4 => { return 2; }
+        5 => { return 4; }
+        6 => { return 3; }
+        7 => { return 4; }
+        _ => { return 5; }
+    }
+    return 5;
+}
+
+# The stiffness of a ply turned by theta, as six cells: Qbar 11, 12, 22, 16, 26 and 66.
+fn _dravya_qbar(w, l: *DravyaLamina, theta: f64, cells): i64 {
+    var mark = _drx_mark(w);
+    var q: i64[5];
+    _dravya_lamina_q(w, l, &q);
+    var s, c = _drx_sincos(w, _drx_f(w, theta));
+    var c2 = _drx_sqr(w, c);
+    var s2 = _drx_sqr(w, s);
+    var cs = _drx_mul(w, c, s);
+    var c4 = _drx_sqr(w, c2);
+    var s4 = _drx_sqr(w, s2);
+    var p = _drx_mul(w, c2, s2);
+    var quartic = _drx_add(w, c4, s4);
+    var per = _drx_inv(w, q[4]);
+    # 2 (Q12 + 2 Q66) c^2 s^2
+    var mid = _drx_mul(w, _drx_scale(w, _drx_add(w, q[1], _drx_scale(w, q[3], 1)), 1), p);
+    var a = _drx_add(w, _drx_add(w, _drx_mul(w, q[0], c4), mid), _drx_mul(w, q[2], s4));
+    _drx_put(w, cells, _drx_mul(w, a, per));
+    a = _drx_add(w, _drx_add(w, _drx_mul(w, q[0], s4), mid), _drx_mul(w, q[2], c4));
+    _drx_put(w, cells + 16 * _DRX_CELL, _drx_mul(w, a, per));
+    # (Q11 + Q22 - 4 Q66) c^2 s^2 + Q12 (c^4 + s^4)
+    var sum = _drx_add(w, q[0], q[2]);
+    a = _drx_mul(w, _drx_sub(w, sum, _drx_scale(w, q[3], 2)), p);
+    _drx_put(w, cells + 8 * _DRX_CELL, _drx_mul(w, _drx_add(w, a, _drx_mul(w, q[1], quartic)), per));
+    # (Q11 + Q22 - 2 Q12 - 2 Q66) c^2 s^2 + Q66 (c^4 + s^4)
+    a = _drx_mul(w, _drx_sub(w, sum, _drx_scale(w, _drx_add(w, q[1], q[3]), 1)), p);
+    _drx_put(w, cells + 40 * _DRX_CELL, _drx_mul(w, _drx_add(w, a, _drx_mul(w, q[3], quartic)), per));
+    # u = Q11 - Q12 - 2 Q66 and v = Q22 - Q12 - 2 Q66: c s (u c^2 - v s^2) and c s (u s^2 - v c^2)
+    var k = _drx_add(w, q[1], _drx_scale(w, q[3], 1));
+    var u = _drx_sub(w, q[0], k);
+    var v = _drx_sub(w, q[2], k);
+    cs = _drx_mul(w, cs, per);
+    a = _drx_sub(w, _drx_mul(w, u, c2), _drx_mul(w, v, s2));
+    _drx_put(w, cells + 24 * _DRX_CELL, _drx_mul(w, a, cs));
+    a = _drx_sub(w, _drx_mul(w, u, s2), _drx_mul(w, v, c2));
+    _drx_put(w, cells + 32 * _DRX_CELL, _drx_mul(w, a, cs));
+    store64(w, mark);
+    return 0;
+}
+
+# Stiffness Qbar of a ply turned by theta radians, in the laminate's directions, into nine f64s.
+fn dravya_lamina_transformed_stiffness(l: *DravyaLamina, theta: f64, out: *f64): i64 {
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var cells: i64[72];                            # six of _DRX_CELL
+    _dravya_qbar(&w, l, theta, &cells);
+    var i = 0;
+    while (i < 9) {
+        out[i] = _drx_out(&cells + 8 * _DRX_CELL * _dravya_sym(i));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Laminates ------------------------------------------------------------------------------------------------------------
+
+# A ply of a laminate: its material, its angle in radians from the laminate's x, and its thickness in m.
+struct DravyaPly { lamina: DravyaLamina; angle: f64; thickness: f64; }
+
+const _DRAVYA_PLY_SIZE = 88;
+
+# Makes a ply.
+fn dravya_ply_new(p: *DravyaPly, lamina: *DravyaLamina, angle: f64, thickness: f64): i64 {
+    memcpy(p, lamina, _DRAVYA_LAMINA_SIZE);
+    p.angle = angle;
+    p.thickness = thickness;
+    return DRAVYA_ERR_NONE;
+}
+
+# The k-th of the plies at `plies`.
+#must_use
+fn _dravya_ply(plies, k): *DravyaPly { return plies + k * _DRAVYA_PLY_SIZE; }
+
+# Its lamina, which it starts with.
+#must_use
+fn _dravya_ply_lamina(plies, k): *DravyaLamina { return plies + k * _DRAVYA_PLY_SIZE; }
+
+# -T / 2 for the whole thickness T: where the first ply starts.
+fn _dravya_laminate_bottom(w, plies, n): *DrX {
+    var mark = _drx_mark(w);
+    var z = _drx_i(w, 0);
+    var k = 0;
+    while (k < n) {
+        var p: *DravyaPly = _dravya_ply(plies, k);
+        z = _drx_keep(w, mark, _drx_sub(w, z, _drx_f(w, p.thickness)));
+        k = k + 1;
+    }
+    return _drx_scale(w, z, -1);
+}
+
+# The laminate's A, B and D, each six cells in _dravya_sym's order, at `abd`. A sum whose terms cancel, as B's do in a
+# symmetric layup, is 0.
+fn _dravya_abd(w, plies, n, abd): i64 {
+    var mark = _drx_mark(w);
+    var size: i64[216];                            # eighteen cells: the largest partial sum so far
+    var q: i64[72];
+    var i = 0;
+    while (i < 18) {
+        _drx_put(w, abd + 8 * _DRX_CELL * i, _drx_i(w, 0));
+        _drx_put(w, &size + 8 * _DRX_CELL * i, _drx_i(w, 0));
+        i = i + 1;
+    }
+    store64(w, mark);
+    var z = _dravya_laminate_bottom(w, plies, n);
+    var k = 0;
+    while (k < n) {
+        var p: *DravyaPly = _dravya_ply(plies, k);
+        _dravya_qbar(w, _dravya_ply_lamina(plies, k), p.angle, &q);
+        # over the ply: its thickness t, t m and t (12 m^2 + t^2), with m its middle
+        var weight: i64[3];
+        weight[0] = _drx_f(w, p.thickness);
+        var m = _drx_add(w, z, _drx_scale(w, weight[0], -1));
+        weight[1] = _drx_mul(w, weight[0], m);
+        weight[2] = _drx_add(w, _drx_muli(w, _drx_sqr(w, m), 12), _drx_sqr(w, weight[0]));
+        weight[2] = _drx_mul(w, weight[2], weight[0]);
+        i = 0;
+        while (i < 18) {
+            var here = _drx_mark(w);
+            var cell = abd + 8 * _DRX_CELL * i;
+            var big = &size + 8 * _DRX_CELL * i;
+            var sum = _drx_add(w, cell, _drx_mul(w, &q + 8 * _DRX_CELL * (i % 6), weight[i / 6]));
+            _drx_put(w, cell, sum);
+            var a = _drx_abs(w, sum);
+            if (_drx_cmp(w, a, big) == 1) { _drx_put(w, big, a); }
+            store64(w, here);
+            i = i + 1;
+        }
+        z = _drx_keep(w, mark, _drx_add(w, z, weight[0]));
+        k = k + 1;
+    }
+    i = 0;
+    while (i < 18) {
+        var at = abd + 8 * _DRX_CELL * i;
+        var total = _drx_settle(w, at, &size + 8 * _DRX_CELL * i);
+        if (i >= 12) { total = _drx_divi(w, total, 12); }
+        _drx_put(w, at, total);
+        store64(w, mark);
+        i = i + 1;
+    }
+    return 0;
+}
+
+# The laminate's stiffness by classical laminate theory, into 27 f64s: A in N/m, B in N and D in N m, 3x3 each, with the
+# forces and moments per width of the strain epsilon0 and the curvature kappa of the middle plane
+#
+#     N = A epsilon0 + B kappa,    M = B epsilon0 + D kappa.
+#
+# `plies` are `n` DravyaPly records from the bottom up; the middle plane is z = 0.
+fn dravya_abd_matrix(plies: *DravyaPly, n, out: *f64): i64 {
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var abd: i64[216];
+    _dravya_abd(&w, plies, n, &abd);
+    var i = 0;
+    while (i < 27) {
+        out[i] = _drx_out(&abd + 8 * _DRX_CELL * (6 * (i / 9) + _dravya_sym(i % 9)));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Inverse of the stiffness ---------------------------------------------------------------------------------------------
+
+# How far column set {a, b, c}, a < b < c, is from the first of the twenty: the place of its minor.
+#must_use
+#pure
+fn _dravya_triple(a, b, c): i64 {
+    var skip = 0;
+    var i = 0;
+    while (i < a) { skip = skip + (5 - i) * (4 - i) / 2; i = i + 1; }
+    i = a + 1;
+    while (i < b) { skip = skip + 5 - i; i = i + 1; }
+    return skip + c - b - 1;
+}
+
+# x y - u v for four entries of the 6x6 matrix at `m`.
+fn _dravya_minor2(w, x: f64, y: f64, u: f64, v: f64): *DrX { return _drx_sub(w, _drx_ff(w, x, y), _drx_ff(w, u, v)); }
+
+# The twenty 3x3 minors of rows r, r + 1 and r + 2 of the 6x6 matrix at `m`, exact, as numbers' addresses at `out`.
+fn _dravya_minors3(w, m: *f64, r, out: *i64): i64 {
+    var x = 6 * r;
+    var y = x + 6;
+    var z = y + 6;
+    var a = 0;
+    while (a < 4) {
+        var b = a + 1;
+        while (b < 5) {
+            var c = b + 1;
+            while (c < 6) {
+                var mark = _drx_mark(w);
+                var t = _drx_mulf(w, _dravya_minor2(w, m[y + b], m[z + c], m[y + c], m[z + b]), m[x + a]);
+                t = _drx_sub(w, t, _drx_mulf(w, _dravya_minor2(w, m[y + a], m[z + c], m[y + c], m[z + a]), m[x + b]));
+                t = _drx_add(w, t, _drx_mulf(w, _dravya_minor2(w, m[y + a], m[z + b], m[y + b], m[z + a]), m[x + c]));
+                out[_dravya_triple(a, b, c)] = _drx_keep(w, mark, t);
+                c = c + 1;
+            }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    return 0;
+}
+
+# The minor of the other three columns than a, b and c, from the twenty at `minors`.
+fn _dravya_other(minors: *i64, a, b, c): i64 {
+    var left: i64[3];
+    var n = 0;
+    var k = 0;
+    while (k < 6) {
+        if (k != a && k != b && k != c) { left[n] = k; n = n + 1; }
+        k = k + 1;
+    }
+    return minors[_dravya_triple(left[0], left[1], left[2])];
+}
+
+# The determinant of the 6x6 matrix at `m`, by Laplace's expansion over its upper and its lower three rows.
+fn _dravya_det6(w, m: *f64): *DrX {
+    var mark = _drx_mark(w);
+    var upper: i64[20];
+    var lower: i64[20];
+    _dravya_minors3(w, m, 0, &upper);
+    _dravya_minors3(w, m, 3, &lower);
+    var here = _drx_mark(w);
+    var sum = _drx_i(w, 0);
+    var a = 0;
+    while (a < 4) {
+        var b = a + 1;
+        while (b < 5) {
+            var c = b + 1;
+            while (c < 6) {
+                var t = _drx_mul(w, upper[_dravya_triple(a, b, c)], _dravya_other(&lower, a, b, c));
+                sum = _drx_keep(w, here, _drx_plus(w, sum, t, (a + b + c + 1) & 1));
+                c = c + 1;
+            }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    return _drx_keep(w, mark, sum);
+}
+
+# The minor of the 6x6 matrix at `m` without row r and column k, for an r among three rows from `top` on, whose other
+# three rows have the minors at `rest`.
+fn _dravya_minor5(w, m: *f64, top, r, k, rest: *i64): *DrX {
+    var mark = _drx_mark(w);
+    var p = top;
+    if (p == r) { p = p + 1; }
+    var q = p + 1;
+    if (q == r) { q = q + 1; }
+    p = 6 * p;
+    q = 6 * q;
+    var sum = _drx_i(w, 0);
+    var a = 0;
+    while (a < 5) {
+        var b = a + 1;
+        while (b < 6) {
+            if (a != k && b != k) {
+                var t = _dravya_minor2(w, m[p + a], m[q + b], m[p + b], m[q + a]);
+                t = _drx_mul(w, t, _dravya_other(rest, a, b, k));
+                # the columns' places among the five that are left
+                sum = _drx_keep(w, mark, _drx_plus(w, sum, t, (a - (a > k) + b - (b > k) + 1) & 1));
+            }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    return sum;
+}
+
+# The inverse of a laminate's stiffness, into 27 f64s: a, b and d, 3x3 each, with
+#
+#     epsilon0 = a N + b M,    kappa = b^T N + d M.
+#
+# `b` is the upper right block; it is not symmetric in general, so curvature from forces takes its transpose. Returns 1,
+# or 0 with `out` as it was when there is none: the matrix is singular, exactly, or has an entry that is not finite.
+# (1.2.1 also called it singular when a pivot was below 1e-12, which a thin laminate's are.)
+#must_use
+fn dravya_abd_inverse(abd: *f64, out: *f64): i64 {
+    var m: f64[36];
+    var i = 0;
+    while (i < 27) {
+        if (f64_is_finite(abd[i]) == 0) { return 0; }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 36) {
+        var block = 9 * (i / 18) + 9 * (i % 6 / 3);
+        m[i] = abd[block + 3 * (i / 6 % 3) + i % 3];
+        i = i + 1;
+    }
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var det = _dravya_det6(&w, &m);
+    if (_drx_sign(det) == 0) { return 0; }
+    var mark = _drx_mark(&w);
+    var rest: i64[20];
+    var r = 0;
+    while (r < 6) {
+        if (r % 3 == 0) {
+            store64(&w, mark);
+            _dravya_minors3(&w, &m, 3 - r, &rest);
+        }
+        var k = 0;
+        while (k < 6) {
+            # entry (k, r) of the inverse; a's are k, r < 3, b's k < 3 <= r and d's 3 <= k, r
+            if (k < 3 || r >= 3) {
+                var here = _drx_mark(&w);
+                var c: *DrX = _dravya_minor5(&w, &m, r / 3 * 3, r, k, &rest);
+                if ((r + k) % 2 == 1) { c = _drx_neg(&w, c); }
+                out[9 * (k / 3) + 9 * (r / 3) + 3 * (k % 3) + r % 3] = _drx_quot(&w, c, det);
+                store64(&w, here);
+            }
+            k = k + 1;
+        }
+        r = r + 1;
+    }
+    return 1;
+}
+
+# Failure criteria -----------------------------------------------------------------------------------------------------
+
+# Stress in a ply's own directions: along the fibers, across them, and in-plane shear, in Pa.
+struct DravyaPlyStress { sigma1: f64; sigma2: f64; tau12: f64; }
+
+# The largest of two numbers, or a NaN when either is one, so that a stress that is not valid never looks safe.
+#must_use
+fn _dravya_nan_max(a: f64, b: f64): f64 {
+    if (a != a || b != b) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (a > b) { return a; }
+    return b;
+}
+
+# Whether one of the five strengths is 0: a ply that holds nothing, whose failure indices are infinite.
+#must_use
+fn _dravya_no_strength(l: *DravyaLamina): i64 {
+    return l.xt == 0.0 || l.xc == 0.0 || l.yt == 0.0 || l.yc == 0.0 || l.s12 == 0.0;
+}
+
+# |x| over the limit for its sign; infinite for a limit of 0.
+fn _dravya_share(x: f64, tension: f64, compression: f64): f64 {
+    var limit: f64 = tension;
+    if (x < 0.0) { limit = compression; }
+    if (limit == 0.0) { return _drx_from_bits(_DRX_INF_BITS); }
+    return _drx_fdiv(f64_abs(x), limit);
+}
+
+# Maximum stress criterion: the largest of |sigma1| / X, |sigma2| / Y and |tau12| / S, with the strengths of each
+# stress's sign. 1 or more is failure; infinite when a strength is 0, and a NaN for a NaN.
+#must_use
+fn dravya_max_stress_failure_index(s: *DravyaPlyStress, l: *DravyaLamina): f64 {
+    if (_dravya_no_strength(l) == 1) { return _drx_from_bits(_DRX_INF_BITS); }
+    var f: f64 = _dravya_nan_max(_dravya_share(s.sigma1, l.xt, l.xc), _dravya_share(s.sigma2, l.yt, l.yc));
+    return _dravya_nan_max(f, _dravya_share(s.tau12, l.s12, l.s12));
+}
+
+# Strains a ply may reach; the compressive ones as positive numbers.
+struct DravyaStrainAllowables { eps1t: f64; eps1c: f64; eps2t: f64; eps2c: f64; gamma12_max: f64; }
+
+# Maximum strain criterion, likewise, for strains in the ply's own directions.
+#must_use
+fn dravya_max_strain_failure_index(eps1: f64, eps2: f64, gamma12: f64, allow: *DravyaStrainAllowables): f64 {
+    var f: f64 = _dravya_nan_max(_dravya_share(eps1, allow.eps1t, allow.eps1c),
+      _dravya_share(eps2, allow.eps2t, allow.eps2c));
+    return _dravya_nan_max(f, _dravya_share(gamma12, allow.gamma12_max, allow.gamma12_max));
+}
+
+# (n1 / d1) + (n2 / d2), rounded once.
+fn _dravya_two_quotients(w, n1, d1, n2, d2): f64 {
+    return _drx_quot(w, _drx_add(w, _drx_mul(w, n1, d2), _drx_mul(w, n2, d1)), _drx_mul(w, d1, d2));
+}
+
+# Tsai-Hill: (sigma1^2 - sigma1 sigma2) / X^2 + (sigma2 / Y)^2 + (tau12 / S)^2, with the strengths of each stress's
+# sign. 1 or more is failure; infinite when one of the strengths it takes is 0.
+#must_use
+fn dravya_tsai_hill_failure_index(s: *DravyaPlyStress, l: *DravyaLamina): f64 {
+    var x: f64 = l.xt;
+    var y: f64 = l.yt;
+    if (s.sigma1 < 0.0) { x = l.xc; }
+    if (s.sigma2 < 0.0) { y = l.yc; }
+    if (x == 0.0 || y == 0.0 || l.s12 == 0.0) { return _drx_from_bits(_DRX_INF_BITS); }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var n = _drx_mulf(&w, _drx_gap(&w, s.sigma1, s.sigma2), s.sigma1);
+    var y2 = _drx_powi(&w, y, 2);
+    var x2 = _drx_powi(&w, x, 2);
+    n = _drx_add(&w, _drx_mul(&w, n, y2), _drx_mul(&w, _drx_powi(&w, s.sigma2, 2), x2));
+    return _dravya_two_quotients(&w, n, _drx_mul(&w, x2, y2), _drx_powi(&w, s.tau12, 2), _drx_powi(&w, l.s12, 2));
+}
+
+# Tsai-Wu with the usual interaction, f* = -1/2.
+#must_use
+fn dravya_tsai_wu_failure_index(s: *DravyaPlyStress, l: *DravyaLamina): f64 {
+    return dravya_tsai_wu_failure_index_custom(s, l, -0.5);
+}
+
+# Tsai-Wu: F1 sigma1 + F2 sigma2 + F11 sigma1^2 + F22 sigma2^2 + F66 tau12^2 + 2 F12 sigma1 sigma2, with F1 = 1/Xt -
+# 1/Xc, F2 = 1/Yt - 1/Yc, F11 = 1/(Xt Xc), F22 = 1/(Yt Yc), F66 = 1/S^2 and F12 = f* sqrt(F11 F22). 1 or more is
+# failure; infinite when a strength is 0.
+#
+# f* = 0 leaves the interaction out, which is the more critical of the two only for sigma1 sigma2 > 0. The envelope is
+# closed for |f*| < 1.
+#must_use
+fn dravya_tsai_wu_failure_index_custom(s: *DravyaPlyStress, l: *DravyaLamina, f_star: f64): f64 {
+    if (_dravya_no_strength(l) == 1) { return _drx_from_bits(_DRX_INF_BITS); }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var p = _drx_ff(&w, l.xt, l.xc);
+    var q = _drx_ff(&w, l.yt, l.yc);
+    var a = _drx_mulf(&w, _drx_add(&w, _drx_gap(&w, l.xc, l.xt), _drx_f(&w, s.sigma1)), s.sigma1);
+    var b = _drx_mulf(&w, _drx_add(&w, _drx_gap(&w, l.yc, l.yt), _drx_f(&w, s.sigma2)), s.sigma2);
+    var n = _drx_add(&w, _drx_mul(&w, a, q), _drx_mul(&w, b, p));
+    var pq = _drx_mul(&w, p, q);
+    var s2 = _drx_powi(&w, l.s12, 2);
+    n = _drx_add(&w, _drx_mul(&w, n, s2), _drx_mul(&w, _drx_powi(&w, s.tau12, 2), pq));
+    var d = _drx_mul(&w, pq, s2);
+    var both = _drx_scale(&w, _drx_mulf(&w, _drx_ff(&w, s.sigma1, s.sigma2), f_star), 1);
+    if (_drx_sign(both) == 0) { return _drx_quot(&w, n, d); }
+    both = _drx_div(&w, both, _drx_sqrt(&w, pq));
+    return _drx_out(_drx_settle(&w, _drx_add(&w, _drx_div(&w, n, d), both), both));
+}
+
+# Stress in a ply's own directions from stress in the laminate's, for a ply turned by theta radians.
+fn dravya_transform_stress_to_material(sigma_x: f64, sigma_y: f64, tau_xy: f64, theta: f64,
+  out: *DravyaPlyStress): i64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var s, c = _drx_sincos(&w, _drx_f(&w, theta));
+    var c2 = _drx_sqr(&w, c);
+    var s2 = _drx_sqr(&w, s);
+    var cs = _drx_mul(&w, c, s);
+    var mark = _drx_mark(&w);
+    var shear = _drx_scale(&w, _drx_mulf(&w, cs, tau_xy), 1);
+    out.sigma1 = _drx_out(_drx_add(&w, _drx_add(&w, _drx_mulf(&w, c2, sigma_x), _drx_mulf(&w, s2, sigma_y)), shear));
+    out.sigma2 = _drx_out(_drx_sub(&w, _drx_add(&w, _drx_mulf(&w, s2, sigma_x), _drx_mulf(&w, c2, sigma_y)), shear));
+    var turned = _drx_mul(&w, cs, _drx_gap(&w, sigma_y, sigma_x));
+    out.tau12 = _drx_out(_drx_add(&w, turned, _drx_mulf(&w, _drx_sub(&w, c2, s2), tau_xy)));
+    return 0;
+}
+
+# Hashin's failure indices by mode; 1 or more is failure in that mode.
+struct DravyaHashinResult { fiber_tension: f64; fiber_compression: f64; matrix_tension: f64; matrix_compression: f64; }
+
+# (a / x)^2 + alpha (t / s)^2.
+fn _dravya_quadratic(a: f64, x: f64, t: f64, s: f64, alpha: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var n2 = _drx_mulf(&w, _drx_powi(&w, t, 2), alpha);
+    return _dravya_two_quotients(&w, _drx_powi(&w, a, 2), _drx_powi(&w, x, 2), n2, _drx_powi(&w, s, 2));
+}
+
+# Hashin's criterion for a ply in plane stress (Hashin 1980), with the shear in fiber tension, alpha = 1.
+fn dravya_hashin_failure(s: *DravyaPlyStress, l: *DravyaLamina, out: *DravyaHashinResult): i64 {
+    return dravya_hashin_failure_with_alpha(s, l, 1.0, out);
+}
+
+# Hashin's criterion with the share alpha of shear in fiber tension: 1 is Hashin's of 1980, and 0 Hashin and Rotem's of
+# 1973, where shear by itself does not break fibers.
+#
+#     fiber tension       (sigma1 / Xt)^2 + alpha (tau12 / S)^2    for sigma1 > 0
+#     fiber compression   (sigma1 / Xc)^2                          for sigma1 < 0
+#     matrix tension      (sigma2 / Yt)^2 + (tau12 / S)^2          for sigma2 >= 0
+#     matrix compression  (sigma2 / Yc)^2 + (tau12 / S)^2          for sigma2 < 0
+#
+# and 0 for the others. The last is Hashin's with the common simplification of a transverse shear strength Yc / 2. All
+# four are infinite when a strength is 0.
+fn dravya_hashin_failure_with_alpha(s: *DravyaPlyStress, l: *DravyaLamina, alpha: f64, out: *DravyaHashinResult): i64 {
+    var none: f64 = 0.0;
+    if (_dravya_no_strength(l) == 1) { none = _drx_from_bits(_DRX_INF_BITS); }
+    out.fiber_tension = none;
+    out.fiber_compression = none;
+    out.matrix_tension = none;
+    out.matrix_compression = none;
+    if (none != 0.0) { return 0; }
+    if (s.sigma1 > 0.0) { out.fiber_tension = _dravya_quadratic(s.sigma1, l.xt, s.tau12, l.s12, alpha); }
+    if (s.sigma1 < 0.0) { out.fiber_compression = _dravya_quadratic(s.sigma1, l.xc, 0.0, l.s12, 0.0); }
+    if (s.sigma2 >= 0.0) { out.matrix_tension = _dravya_quadratic(s.sigma2, l.yt, s.tau12, l.s12, 1.0); }
+    if (s.sigma2 < 0.0) { out.matrix_compression = _dravya_quadratic(s.sigma2, l.yc, s.tau12, l.s12, 1.0); }
+    return 0;
+}
+
+# The largest index of all four modes, of the fiber modes, and of the matrix modes: a NaN when one is.
+#must_use
+fn dravya_hashin_fiber_index(h: *DravyaHashinResult): f64 {
+    return _dravya_nan_max(h.fiber_tension, h.fiber_compression);
+}
+#must_use
+fn dravya_hashin_matrix_index(h: *DravyaHashinResult): f64 {
+    return _dravya_nan_max(h.matrix_tension, h.matrix_compression);
+}
+#must_use
+fn dravya_hashin_max_index(h: *DravyaHashinResult): f64 {
+    return _dravya_nan_max(dravya_hashin_fiber_index(h), dravya_hashin_matrix_index(h));
+}
+
+# Whether any mode has failed.
+#must_use
+fn dravya_hashin_is_failed(h: *DravyaHashinResult): i64 { return dravya_hashin_max_index(h) >= 1.0; }
+
+# Stress in a loaded laminate ------------------------------------------------------------------------------------------
+
+# a - b, 0 when they cancel.
+fn _dravya_less(w, a, b): *DrX { return _drx_settle(w, _drx_sub(w, a, b), b); }
+fn _dravya_plus(w, a, b): *DrX { return _drx_settle(w, _drx_add(w, a, b), b); }
+
+# Solves [A B; B D] x = (N, M) for the strain and curvature of the middle plane, six cells at `x`, by elimination to 384
+# bits. `load` is six f64s. Returns 0 when the matrix is singular.
+#must_use
+fn _dravya_laminate_solve(w, plies, n, load: *f64, x): i64 {
+    var abd: i64[216];
+    _dravya_abd(w, plies, n, &abd);
+    var m: i64[504];                               # six rows of seven cells, the load last
+    var row: i64[6];
+    var mark = _drx_mark(w);
+    var i = 0;
+    var j = 0;
+    while (i < 6) {
+        j = 0;
+        row[i] = &m + 56 * _DRX_CELL * i;
+        while (j < 6) {
+            var block = i / 3 + j / 3;
+            memcpy(row[i] + 8 * _DRX_CELL * j, &abd + 8 * _DRX_CELL * (6 * block + _dravya_sym(3 * (i % 3) + j % 3)),
+              8 * _DRX_CELL);
+            j = j + 1;
+        }
+        _drx_put(w, row[i] + 48 * _DRX_CELL, _drx_f(w, load[i]));
+        i = i + 1;
+    }
+    var col = 0;
+    while (col < 6) {
+        var at = 8 * _DRX_CELL * col;
+        var best = -1;
+        i = col;
+        while (i < 6) {
+            var e: *DrX = _drx_at(row[i] + at);
+            if (e.cls > _DRX_FINITE) { return 0; }
+            if (e.cls == _DRX_FINITE && (best < 0 || _drx_mag(e) > _drx_mag(_drx_at(row[best] + at)))) { best = i; }
+            i = i + 1;
+        }
+        if (best < 0) { return 0; }
+        var t = row[best];
+        row[best] = row[col];
+        row[col] = t;
+        var per = _drx_inv(w, row[col] + at);
+        i = col + 1;
+        while (i < 6) {
+            var f: *DrX = _drx_mul(w, row[i] + at, per);
+            if (f.cls != _DRX_ZERO) {
+                j = col + 1;
+                while (j < 7) {
+                    var here = _drx_mark(w);
+                    var c = row[i] + 8 * _DRX_CELL * j;
+                    _drx_put(w, c, _dravya_less(w, c, _drx_mul(w, f, row[col] + 8 * _DRX_CELL * j)));
+                    store64(w, here);
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        store64(w, mark);
+        col = col + 1;
+    }
+    col = 5;
+    while (col >= 0) {
+        var sum = row[col] + 48 * _DRX_CELL;
+        var k = col + 1;
+        while (k < 6) {
+            sum = _dravya_less(w, sum, _drx_mul(w, row[col] + 8 * _DRX_CELL * k, x + 8 * _DRX_CELL * k));
+            k = k + 1;
+        }
+        _drx_put(w, x + 8 * _DRX_CELL * col, _drx_div(w, sum, row[col] + 8 * _DRX_CELL * col));
+        store64(w, mark);
+        col = col - 1;
+    }
+    return 1;
+}
+
+# Stress in the ply `p` at the height z, in its own directions, as three cells at `out`: from the middle plane's strain
+# and curvature, six cells at `x`.
+fn _dravya_ply_stress(w, p: *DravyaPly, x, z, out): i64 {
+    var mark = _drx_mark(w);
+    var step = 8 * _DRX_CELL;
+    var ex = _dravya_plus(w, x, _drx_mul(w, x + 3 * step, z));
+    var ey = _dravya_plus(w, x + step, _drx_mul(w, x + 4 * step, z));
+    var gxy = _dravya_plus(w, x + 2 * step, _drx_mul(w, x + 5 * step, z));
+    var s, c = _drx_sincos(w, _drx_f(w, p.angle));
+    var c2 = _drx_sqr(w, c);
+    var s2 = _drx_sqr(w, s);
+    var cs = _drx_mul(w, c, s);
+    # the strain in the ply's directions
+    var shear = _drx_mul(w, cs, gxy);
+    var e1 = _dravya_plus(w, _dravya_plus(w, _drx_mul(w, c2, ex), _drx_mul(w, s2, ey)), shear);
+    var e2 = _dravya_less(w, _dravya_plus(w, _drx_mul(w, s2, ex), _drx_mul(w, c2, ey)), shear);
+    var g12 = _drx_mul(w, _drx_scale(w, cs, 1), _dravya_less(w, ey, ex));
+    g12 = _dravya_plus(w, g12, _drx_mul(w, _drx_sub(w, c2, s2), gxy));
+    var q: i64[5];
+    _dravya_lamina_q(w, _dravya_ply_lamina(p, 0), &q);
+    _drx_put(w, out, _drx_div(w, _dravya_plus(w, _drx_mul(w, q[0], e1), _drx_mul(w, q[1], e2)), q[4]));
+    _drx_put(w, out + step, _drx_div(w, _dravya_plus(w, _drx_mul(w, q[1], e1), _drx_mul(w, q[2], e2)), q[4]));
+    _drx_put(w, out + 2 * step, _drx_div(w, _drx_mul(w, q[3], g12), q[4]));
+    store64(w, mark);
+    return 0;
+}
+
+# Stresses at the bottom and the top face of every ply, each in its own directions, for forces (Nx, Ny, Nxy) in N/m and
+# moments (Mx, My, Mxy) in N on the laminate: two DravyaPlyStress records a ply, 48 bytes, at `out`. Bending and
+# extension may be coupled. Every stress is rounded once, from the loads and the plies as given.
+#
+# Returns 1, or 0 with `out` as it was when the laminate's stiffness is singular, as without plies.
+#must_use
+fn dravya_laminate_ply_stresses(plies: *DravyaPly, n, forces: *f64, moments: *f64, out: *DravyaPlyStress): i64 {
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var load: f64[6];
+    memcpy(&load, forces, 24);
+    memcpy(&load + 24, moments, 24);
+    var x: i64[72];
+    if (_dravya_laminate_solve(&w, plies, n, &load, &x) == 0) { return 0; }
+    var to = out;
+    var faces: i64[72];
+    var mark = _drx_mark(&w);
+    var z = _dravya_laminate_bottom(&w, plies, n);
+    var k = 0;
+    while (k < n) {
+        var p: *DravyaPly = _dravya_ply(plies, k);
+        _dravya_ply_stress(&w, p, &x, z, &faces);
+        z = _drx_keep(&w, mark, _drx_add(&w, z, _drx_f(&w, p.thickness)));
+        _dravya_ply_stress(&w, p, &x, z, &faces + 24 * _DRX_CELL);
+        var i = 0;
+        while (i < 6) {
+            var r: f64 = _drx_out(&faces + 8 * _DRX_CELL * i);
+            store64(to + 48 * k + 8 * i, load64(&r));
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# Progressive failure --------------------------------------------------------------------------------------------------
+
+# What is left of a failed ply's moduli: E1, E2 and G12 are multiplied by `fiber` when its fibers fail, and E2 and G12
+# by `matrix` when its matrix does.
+struct DravyaDegradationFactors { fiber: f64; matrix: f64; }
+
+# 0.07 and 0.14, Rust's `DegradationFactors::default()`.
+fn dravya_degradation_factors_default(d: *DravyaDegradationFactors): i64 {
+    d.fiber = 0.07;
+    d.matrix = 0.14;
+    return DRAVYA_ERR_NONE;
+}
+
+# The outcome of a progressive failure analysis: the plies with what is left of them; for each a byte that is 1 when its
+# fibers, or its matrix, failed; the passes made; whether the last pass found nothing new; and whether the laminate no
+# longer carries the load: the fibers of every ply failed, or its stiffness became singular. Its memory is its own.
+struct DravyaProgressiveFailureResult {
+    plies: DravyaBuf; fiber_failed: DravyaBuf; matrix_failed: DravyaBuf; iterations; converged; collapsed;
+}
+
+# Frees it.
+fn dravya_progressive_failure_result_drop(r: *DravyaProgressiveFailureResult): i64 {
+    var p = r;
+    dravya_buf_drop(p + offsetof(DravyaProgressiveFailureResult, plies));
+    dravya_buf_drop(p + offsetof(DravyaProgressiveFailureResult, fiber_failed));
+    return dravya_buf_drop(p + offsetof(DravyaProgressiveFailureResult, matrix_failed));
+}
+
+# Which of Hashin's modes, 1 for the fibers and 2 for the matrix, have failed at the stress of three cells at `s`: those
+# whose index, exact, is 1 or more.
+fn _dravya_hashin_modes(w, l: *DravyaLamina, s): i64 {
+    if (_dravya_no_strength(l) == 1) { return 3; }
+    var mark = _drx_mark(w);
+    var s1: *DrX = _drx_at(s);
+    var s2: *DrX = _drx_at(s + 8 * _DRX_CELL);
+    var one = _drx_i(w, 1);
+    var shear = _drx_sqr(w, _drx_div(w, s + 16 * _DRX_CELL, _drx_f(w, l.s12)));
+    var x: f64 = l.xt;
+    if (s1.neg == 1) { x = l.xc; }
+    var f = _drx_sqr(w, _drx_div(w, s1, _drx_f(w, x)));
+    if (s1.neg == 0 && s1.cls != _DRX_ZERO) { f = _drx_add(w, f, shear); }
+    var y: f64 = l.yt;
+    if (s2.neg == 1) { y = l.yc; }
+    var m = _drx_add(w, _drx_sqr(w, _drx_div(w, s2, _drx_f(w, y))), shear);
+    var modes = 0;
+    var c = _drx_cmp(w, f, one);
+    if (c == 0 || c == 1) { modes = 1; }
+    c = _drx_cmp(w, m, one);
+    if (c == 0 || c == 1) { modes = modes | 2; }
+    store64(w, mark);
+    return modes;
+}
+
+# One pass on the `n` plies at `plies` and their flags, bytes: returns 0 when nothing new failed, 1 when something did,
+# and 2 when the stiffness is singular.
+fn _dravya_failure_pass(plies, n, load: *f64, d: *DravyaDegradationFactors, fibers, matrices): i64 {
+    var w: i64[_DRX_SPACE_BIG];
+    _drx_open(&w, _DRX_SPACE_BIG);
+    var x: i64[72];
+    if (_dravya_laminate_solve(&w, plies, n, load, &x) == 0) { return 2; }
+    var s: i64[36];
+    var mark = _drx_mark(&w);
+    var z = _dravya_laminate_bottom(&w, plies, n);
+    var found = 0;
+    var k = 0;
+    while (k < n) {
+        var p: *DravyaPly = _dravya_ply(plies, k);
+        var l: *DravyaLamina = _dravya_ply_lamina(plies, k);
+        _dravya_ply_stress(&w, p, &x, z, &s);
+        var modes = _dravya_hashin_modes(&w, l, &s);
+        z = _drx_keep(&w, mark, _drx_add(&w, z, _drx_f(&w, p.thickness)));
+        _dravya_ply_stress(&w, p, &x, z, &s);
+        modes = modes | _dravya_hashin_modes(&w, l, &s);
+        if ((modes & 1) == 1 && load8(fibers + k) == 0) {
+            store8(fibers + k, 1);
+            found = 1;
+            l.e1 = _drx_fmul(l.e1, d.fiber);
+            l.e2 = _drx_fmul(l.e2, d.fiber);
+            l.g12 = _drx_fmul(l.g12, d.fiber);
+        }
+        if ((modes & 2) == 2 && load8(matrices + k) == 0) {
+            store8(matrices + k, 1);
+            found = 1;
+            l.e2 = _drx_fmul(l.e2, d.matrix);
+            l.g12 = _drx_fmul(l.g12, d.matrix);
+        }
+        k = k + 1;
+    }
+    return found;
+}
+
+# Progressive (ply-discount) failure of a laminate under forces (Nx, Ny, Nxy) in N/m, with Hashin's criterion, into `r`,
+# which is to be dropped. Each pass finds the stress at both faces of every ply, bending and extension coupled, and
+# weakens the plies where a mode newly reaches 1, by `d`; each mode weakens a ply once. It ends when a pass finds
+# nothing new, when the stiffness is singular, or after `max_iterations` passes.
+#
+# DRAVYA_ERR_OUT_OF_MEMORY leaves `r` as it was.
+#must_use
+fn dravya_progressive_failure(plies: *DravyaPly, n, forces: *f64, d: *DravyaDegradationFactors, max_iterations,
+  r: *DravyaProgressiveFailureResult): i64 {
+    var made: DravyaBuf;
+    var fibers: DravyaBuf;
+    var matrices: DravyaBuf;
+    dravya_buf_init(&made, 0);
+    dravya_buf_init(&fibers, 0);
+    dravya_buf_init(&matrices, 0);
+    var e = _dravya_buf_append(&made, plies, n, _DRAVYA_PLY_SIZE) | _dravya_buf_reserve(&fibers, n, 1);
+    e = e | _dravya_buf_reserve(&matrices, n, 1);
+    if (e != DRAVYA_ERR_NONE) {
+        dravya_buf_drop(&made);
+        dravya_buf_drop(&fibers);
+        dravya_buf_drop(&matrices);
+        return DRAVYA_ERR_OUT_OF_MEMORY;
+    }
+    if (n > 0) {
+        memset(fibers.ptr, 0, n);
+        memset(matrices.ptr, 0, n);
+        fibers.len = n;
+        matrices.len = n;
+    }
+    var load: f64[6];
+    memset(&load, 0, 48);
+    memcpy(&load, forces, 24);
+    var pass = 0;
+    var state = 1;
+    while (pass < max_iterations && state == 1) {
+        pass = pass + 1;
+        state = _dravya_failure_pass(made.ptr, n, &load, d, fibers.ptr, matrices.ptr);
+    }
+    var broken = 0;
+    var k = 0;
+    while (k < n) { broken = broken + load8(fibers.ptr + k); k = k + 1; }
+    r.iterations = pass;
+    r.converged = state == 0;
+    r.collapsed = state == 2 || (n > 0 && broken == n);
+    var to = r;
+    memcpy(to + offsetof(DravyaProgressiveFailureResult, plies), &made, sizeof(DravyaBuf));
+    memcpy(to + offsetof(DravyaProgressiveFailureResult, fiber_failed), &fibers, sizeof(DravyaBuf));
+    memcpy(to + offsetof(DravyaProgressiveFailureResult, matrix_failed), &matrices, sizeof(DravyaBuf));
+    return DRAVYA_ERR_NONE;
+}
+
+# Equality and JSON ----------------------------------------------------------------------------------------------------
+# `_eq` is 1 when every number is equal, so a record with a NaN equals nothing. `_to_json` and `_from_json` are
+# src/json.cyr's.
+
+#must_use
+fn dravya_lamina_eq(a: *DravyaLamina, b: *DravyaLamina): i64 { return _dravya_cells_eq(a, b, 9); }
+
+#must_use
+fn _dravya_lamina_shape(): cstring {
+    return "e1\0e2\0g12\0nu12\0xt\0xc\0yt\0yc\0s12\0";
+}
+
+#must_use
+fn dravya_lamina_to_json(s: *DravyaLamina, out: *DravyaBuf): i64 {
+    return _dravya_json_put_record(out, s, _dravya_lamina_shape());
+}
+
+#must_use
+fn dravya_lamina_from_json(s: *DravyaLamina, p, n, err: *DravyaError): i64 {
+    return _dravya_json_read_record(s, _dravya_lamina_shape(), 0, p, n, err);
+}
+
+#must_use
+fn dravya_ply_stress_eq(a: *DravyaPlyStress, b: *DravyaPlyStress): i64 { return _dravya_cells_eq(a, b, 3); }
+
+#must_use
+fn _dravya_ply_stress_shape(): cstring {
+    return "sigma1\0sigma2\0tau12\0";
+}
+
+#must_use
+fn dravya_ply_stress_to_json(s: *DravyaPlyStress, out: *DravyaBuf): i64 {
+    return _dravya_json_put_record(out, s, _dravya_ply_stress_shape());
+}
+
+#must_use
+fn dravya_ply_stress_from_json(s: *DravyaPlyStress, p, n, err: *DravyaError): i64 {
+    return _dravya_json_read_record(s, _dravya_ply_stress_shape(), 0, p, n, err);
+}
+
+#must_use
+fn dravya_strain_allowables_eq(a: *DravyaStrainAllowables, b: *DravyaStrainAllowables): i64 {
+    return _dravya_cells_eq(a, b, 5);
+}
+
+#must_use
+fn _dravya_strain_allowables_shape(): cstring {
+    return "eps1t\0eps1c\0eps2t\0eps2c\0gamma12_max\0";
+}
+
+#must_use
+fn dravya_strain_allowables_to_json(s: *DravyaStrainAllowables, out: *DravyaBuf): i64 {
+    return _dravya_json_put_record(out, s, _dravya_strain_allowables_shape());
+}
+
+#must_use
+fn dravya_strain_allowables_from_json(s: *DravyaStrainAllowables, p, n, err: *DravyaError): i64 {
+    return _dravya_json_read_record(s, _dravya_strain_allowables_shape(), 0, p, n, err);
+}
+
+# Whether two plies are equal.
+#must_use
+fn dravya_ply_eq(a: *DravyaPly, b: *DravyaPly): i64 { return _dravya_cells_eq(a, b, 11); }
+
+# {"lamina":{..},"angle":..,"thickness":..}
+#must_use
+fn dravya_ply_to_json(s: *DravyaPly, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = _dravya_buf_cstr(out, "{") | _dravya_json_put_key(out, "lamina")
+    | _dravya_json_put_record(out, s, _dravya_lamina_shape()) | _dravya_json_put_key(out, "angle")
+    | _dravya_json_put_f64(out, s.angle) | _dravya_json_put_key(out, "thickness")
+    | _dravya_json_put_f64(out, s.thickness) | _dravya_buf_cstr(out, "}");
+    return _dravya_json_wrote(out, before, e);
+}
+
+#must_use
+fn dravya_ply_from_json(s: *DravyaPly, p, n, err: *DravyaError): i64 {
+    var read: f64[11];
+    var r: DravyaJson;
+    var v = _dravya_json_struct(&r, _dravya_json_open(&r, p, n, err), 3);
+    var l = _dravya_json_struct(&r, _dravya_json_field(&r, v, 0, "lamina"), 9);
+    _dravya_json_fields(&r, l, 0, _dravya_lamina_shape(), 0, &read);
+    _dravya_json_fields(&r, v, 1, "angle\0thickness\0", 0, &read + 72);
+    var e = _dravya_json_close(&r);
+    if (e == DRAVYA_ERR_NONE) { memcpy(s, &read, _DRAVYA_PLY_SIZE); }
+    return e;
+}
+
+# Whether two results of dravya_progressive_failure are equal.
+#must_use
+fn dravya_progressive_failure_result_eq(a: *DravyaProgressiveFailureResult, b: *DravyaProgressiveFailureResult): i64 {
+    if (a.plies.len != b.plies.len || a.iterations != b.iterations || a.converged != b.converged) { return 0; }
+    if (a.collapsed != b.collapsed || _dravya_cells_eq(a.plies.ptr, b.plies.ptr, 11 * a.plies.len) == 0) { return 0; }
+    return memeq(a.fiber_failed.ptr, b.fiber_failed.ptr, a.plies.len) == 1
+    && memeq(a.matrix_failed.ptr, b.matrix_failed.ptr, a.plies.len) == 1;
+}

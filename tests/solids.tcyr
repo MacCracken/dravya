@@ -1,0 +1,26 @@
+# solids.tcyr — elastic, stress, strain, yield and beam against their proved values.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "tests/truth_core.cyr"
+include "tests/truth_solids.cyr"
+
+fn main() {
+    alloc_init();
+    test_group("the proved values");
+    assert_gt(truth_file("tests/golden/solids.txt", &solids_find), 10000, "rows");
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

@@ -1,5 +1,58 @@
 # Changelog
 
+## [Unreleased]
+
+dravya is now a Cyrius library: a port of the Rust crate 1.2.1 with all of its features. Its results are the accurate ones, and
+not 1.2.1's where the two differ.
+
+### Breaking
+- **Language** - Cyrius 6.7.24 in place of Rust. The crate is frozen in `rust-old/`.
+- **Names, arguments, errors** - see the [migration guide](docs/guides/migration-from-rust.md).
+- **Results** - most differ from 1.2.1's in the last digits, some by much more. Every kind of difference, with both values, is
+  in [conflicts.md](docs/development/conflicts.md) ([ADR 003](docs/adr/003-conflicts-with-1.2.1.md)).
+
+### Added
+- **One error limit for every function** - the exact value of the formula, rounded once, and the same bits on x86_64, aarch64
+  and Windows ([ADR 002](docs/adr/002-one-error-limit.md)). 21,022 results are proved by independent exact arithmetic in
+  `scripts/truth/`.
+- **docs** - the list of conflicts, the [sources](docs/development/sources.md) of the constants, and better models in the
+  [roadmap](docs/development/roadmap.md).
+- **scripts/gates.sh** - everything that must hold; CI runs the same script.
+
+### Changed
+- **guards** - a divisor counts as zero only when it is zero: 1.2.1 took anything below 1e-12, and so gave 0 for the bulk
+  modulus at ν = 0.4999999999999.
+- **material** - copper and titanium have the values of a cited datasheet ([sources](docs/development/sources.md)). Copper
+  C11000: E 117 → 120 GPa, yield strength 62 → 69 MPa, tensile strength 210 → 220 MPa. Ti-6Al-4V: E 114 → 113.8 GPa,
+  Poisson's ratio 0.33 → 0.342.
+- **fracture** - `ki_edge_crack`, `kii_edge_crack`: factor 1.12 → 1.12152225523..., the exact solution's (+0.14 %).
+- **constitutive** - `ramberg_osgood_stress`, and `neuber_ramberg_osgood` in **fatigue**: no `tol` or `max_iter`; the root is
+  always found.
+- **fatigue**, **constitutive** - a NaN argument gives NaN in `stress_ratio`, `marin_size_factor` and
+  `johnson_cook_flow_stress`, which gave ordinary numbers for some.
+
+### Fixed
+- **yield**, **constitutive** - `tresca_check` and `elastic_perfectly_plastic` said "no" exactly at yield (rounding on the way
+  → exact comparison).
+- **stress** - principal stresses of a bar in tension were not 0 across it (trigonometric solution → exact roots).
+- **constitutive** - `neo_hookean_strain_energy` left out the volume when D1 < 1e-12, which made the energy of a stiff solid
+  negative. `orthotropic_stiffness_matrix` gave a matrix for constants that no material can have; now zeros, with a warning.
+- **composite** - `abd_inverse` refused thin laminates as singular (fixed threshold → exact determinant).
+- **fatigue** - `extract_turning_points` lost turns whose slopes' product underflows (product → signs).
+- **thermal** - the time of a transient's step added up rounding (sum → steps × dt).
+- **json** - a number is read to the nearest binary64; about 29 % of random 17-digit numbers were read as a neighbour.
+
+### Removed
+- **paris_law_life** - the argument `n_steps`, which was ignored.
+- **progressive_failure** - the form that returned a tuple; `dravya_progressive_failure` is 1.2.1's
+  `progressive_failure_detailed`.
+- **hisab** from the core; the thermal bridge still brings it, through ushma.
+
+### Performance
+- Slower by design: 6 times for `hookes_law`, about 900 in the middle of the 36 benches, 4,500 for `paris_law_life`.
+  `stress/von_mises` 26 ns → 4.7 µs, `fatigue/basquin_cycles` 25 ns → 63 µs. First figures, from a busy computer:
+  [all 36](docs/benchmarks-rust-v-cyrius.md).
+
 ## [1.2.1] - 2026-12-14
 
 Toolchain and dependency refresh plus a P(-1) audit. Most items are bug fixes; several change

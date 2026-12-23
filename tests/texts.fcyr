@@ -1,0 +1,166 @@
+# texts.fcyr — broken texts through the JSON readers, under `cyrius fuzz --poison=ab --bounds`.
+#
+# Whatever the text, a reader returns; and what it takes is written back and read again the same.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+
+var state = 0x2545F4914F6CDD1D;
+var bad = 0;
+
+# The next 64 pseudo-random bits (xorshift64*).
+fn roll(): i64 {
+    state = state ^ (state >> 12);
+    state = state ^ (state << 25);
+    state = state ^ (state >> 27);
+    return state * 0x2545F4914F6CDD1D;
+}
+
+# A number from 0 to n - 1.
+fn below(n): i64 { return (roll() >> 1) % n; }
+
+# Counts a property that does not hold, and names it.
+fn want(ok, what: cstring, whose: cstring): i64 {
+    if (ok == 1) { return 0; }
+    bad = bad + 1;
+    if (bad <= 40) {
+        print(whose, strlen(whose));
+        print(": ", 2);
+        println(what);
+    }
+    return 0;
+}
+
+# A reader and its writer: `seed` with bytes changed, dropped, doubled or cut off.
+fn texts(name: cstring, from, to, drop, seed: cstring): i64 {
+    var text[2048];
+    var rec: i64[64];
+    var again: i64[64];
+    var one: DravyaBuf;
+    var two: DravyaBuf;
+    dravya_buf_init(&one, 0);
+    dravya_buf_init(&two, 0);
+    var taken = 0;
+    var round = 0;
+    while (round < 8000) {
+        var n = strlen(seed);
+        memcpy(&text, seed, n);
+        var changes = 0;
+        if (round > 0) { changes = 1 + below(3); }
+        while (changes > 0 && n > 1) {
+            var at = below(n);
+            var kind = below(5);
+            if (kind == 0) { store8(&text + at, roll()); }
+            if (kind == 1) { store8(&text + at, load8("0123456789-+.eE,:[]{}\"\\ntu" + below(27))); }
+            if (kind == 2) { memmove(&text + at, &text + at + 1, n - at - 1); n = n - 1; }
+            if (kind == 3 && n < 2000) { memmove(&text + at + 1, &text + at, n - at); n = n + 1; }
+            if (kind == 4 && below(4) == 0) { n = at; }
+            changes = changes - 1;
+        }
+        memset(&rec, 0, 512);
+        var e = fncall4(from, &rec, &text, n, 0);
+        want(round > 0 || e == DRAVYA_ERR_NONE, "the seed is refused", name);
+        if (e == DRAVYA_ERR_NONE) {
+            taken = taken + 1;
+            one.len = 0;
+            two.len = 0;
+            want(fncall2(to, &rec, &one) == DRAVYA_ERR_NONE, "not written", name);
+            memset(&again, 0, 512);
+            e = fncall4(from, &again, one.ptr, one.len, 0);
+            want(e == DRAVYA_ERR_NONE, "its own text is refused", name);
+            if (e == DRAVYA_ERR_NONE) {
+                fncall2(to, &again, &two);
+                want(one.len == two.len && memeq(one.ptr, two.ptr, one.len) == 1, "another text the second time", name);
+                if (drop != 0) { fncall1(drop, &again); }
+            }
+            if (drop != 0) { fncall1(drop, &rec); }
+        }
+        round = round + 1;
+    }
+    want(taken > 10, "nothing was taken", name);
+    dravya_buf_drop(&one);
+    dravya_buf_drop(&two);
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    texts("stress", &dravya_stress_from_json, &dravya_stress_to_json, 0,
+      "{\"components\":[100000000.0,-50000000.5,0.0,0.1,1e+300,1e-6]}");
+    texts("strain", &dravya_strain_from_json, &dravya_strain_to_json, 0,
+      "{\"components\":[100000000.0,-50000000.5,0.0,0.1,1e+300,1e-6]}");
+    texts("material", &dravya_material_from_json, &dravya_material_to_json, &dravya_material_drop,
+      "{\"name\":\"St\\u00e9el\",\"youngs_modulus\":2e11,\"poisson_ratio\":0.3,\"yield_strength\":2.5e8,"
+      + "\"ultimate_tensile_strength\":4e8,\"density\":7850.0,\"thermal_expansion\":1.2e-5}");
+    texts("temp_material", &dravya_temp_material_from_json, &dravya_temp_material_to_json, &dravya_temp_material_drop,
+      "{\"name\":\"S\",\"points\":[[800.0,{\"name\":\"h\",\"youngs_modulus\":150.0,\"poisson_ratio\":0.25,"
+      + "\"yield_strength\":1.0,\"ultimate_tensile_strength\":2.0,\"density\":3.0,"
+      + "\"thermal_expansion\":0.5}],[300.0,{\"name\":\"c\",\"youngs_modulus\":200.0,\"poisson_ratio\":0.25,"
+      + "\"yield_strength\":1.0,\"ultimate_tensile_strength\":2.0,\"density\":3.0,\"thermal_expansion\":0.5}]]}");
+    texts("isotropic_hardening", &dravya_isotropic_hardening_from_json, &dravya_isotropic_hardening_to_json, 0,
+      "{\"initial_yield\":250000000.0,\"hardening_modulus\":10000000000.0,\"accumulated_plastic_strain\":0.0,"
+      + "\"plastic_strain\":0.0}");
+    texts("kinematic_hardening", &dravya_kinematic_hardening_from_json, &dravya_kinematic_hardening_to_json, 0,
+      "{\"yield_strength\":250000000.0,\"hardening_modulus\":10000000000.0,\"back_stress\":0.0,"
+      + "\"plastic_strain\":0.0}");
+    texts("combined_hardening", &dravya_combined_hardening_from_json, &dravya_combined_hardening_to_json, 0,
+      "{\"initial_yield\":250000000.0,\"iso_modulus\":1.0,\"kin_modulus\":2.0,"
+      + "\"accumulated_plastic_strain\":0.0,\"back_stress\":0.0,\"plastic_strain\":0.0}");
+    texts("johnson_cook", &dravya_johnson_cook_from_json, &dravya_johnson_cook_to_json, 0,
+      "{\"a\":90000000.0,\"b\":292000000.0,\"n\":0.31,\"c\":0.025,\"m_thermal\":1.09,\"strain_rate_ref\":1.0,"
+      + "\"t_room\":293.0,\"t_melt\":1356.0}");
+    texts("neo_hookean", &dravya_neo_hookean_from_json, &dravya_neo_hookean_to_json, 0,
+      "{\"c1\":500000.0,\"d1\":1e-9}");
+    texts("orthotropic", &dravya_orthotropic_from_json, &dravya_orthotropic_to_json, 0,
+      "{\"e1\":200000000000.0,\"e2\":200000000000.0,\"e3\":200000000000.0,\"g12\":80000000000.0,"
+      + "\"g23\":80000000000.0,\"g13\":80000000000.0,\"nu12\":0.25,\"nu23\":0.25,\"nu13\":0.25}");
+    texts("lamina", &dravya_lamina_from_json, &dravya_lamina_to_json, 0,
+      "{\"e1\":138000000000.0,\"e2\":11000000000.0,\"g12\":5500000000.0,\"nu12\":0.28,\"xt\":1500000000.0,"
+      + "\"xc\":900000000.0,\"yt\":27000000.0,\"yc\":200000000.0,\"s12\":80000000.0}");
+    texts("ply_stress", &dravya_ply_stress_from_json, &dravya_ply_stress_to_json, 0,
+      "{\"sigma1\":1.0,\"sigma2\":2.0,\"tau12\":-3.5}");
+    texts("strain_allowables", &dravya_strain_allowables_from_json, &dravya_strain_allowables_to_json, 0,
+      "{\"eps1t\":1.0,\"eps1c\":2.0,\"eps2t\":-3.5,\"eps2c\":4.0,\"gamma12_max\":5.0}");
+    texts("ply", &dravya_ply_from_json, &dravya_ply_to_json, 0,
+      "{\"lamina\":{\"e1\":138000000000.0,\"e2\":11000000000.0,\"g12\":5500000000.0,\"nu12\":0.28,"
+      + "\"xt\":1500000000.0,\"xc\":900000000.0,\"yt\":27000000.0,\"yc\":200000000.0,\"s12\":80000000.0},"
+      + "\"angle\":0.5,\"thickness\":0.000125}");
+    texts("stress_field", &dravya_stress_field_from_json, &dravya_stress_field_to_json, &dravya_stress_field_drop,
+      "{\"values\":[1.0,-2.0,3.5,0.0,5.0,4.0],\"dimensions\":[3,2],\"origin\":[0.5,-1.0],\"spacing\":0.1,"
+      + "\"field_name\":\"von_mises\",\"min_value\":-2.0,\"max_value\":5.0,\"unit\":\"Pa\"}");
+    texts("deformation", &dravya_deformation_from_json, &dravya_deformation_to_json, &dravya_deformation_drop,
+      "{\"positions\":[[0.0,0.0,0.0],[1.0,2.0,3.0]],\"displacements\":[[3.0,4.0,0.0],[0.5,0.0,-0.25]],"
+      + "\"magnitudes\":[5.0],\"max_displacement\":5.0,\"display_scale\":2.0}");
+    texts("fracture_path", &dravya_fracture_path_from_json, &dravya_fracture_path_to_json, &dravya_fracture_path_drop,
+      "{\"crack_path\":[[0.0,0.0],[0.0,1.0],[2.0,3.0]],\"stress_intensity\":[3.0,4.0],\"k_ic\":50000000.0,"
+      + "\"crack_length\":0.01}");
+    texts("damage_map", &dravya_damage_map_from_json, &dravya_damage_map_to_json, &dravya_damage_map_drop,
+      "{\"damage\":[0.25,0.0,0.0,1.0],\"dimensions\":[2,2],\"spacing\":0.5,\"cycles\":18446744073709551615,"
+      + "\"max_damage\":1.0}");
+    if (bad > 0) {
+        print_num(bad);
+        println(" properties do not hold");
+        return 1;
+    }
+    println("fuzz: ok");
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

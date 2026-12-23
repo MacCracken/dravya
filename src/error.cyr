@@ -1,0 +1,131 @@
+# error.cyr — dravya's errors: a code for the program, and what 1.2.1's `DravyaError` carries for its text.
+#
+# A fallible function returns a code, DRAVYA_ERR_NONE when it succeeded, writes its result through an out pointer, and
+# takes an `err: *DravyaError`, which may be 0, for the rest. It changes its outputs only when it succeeds, and `err`
+# only when it fails. Codes 1 to 7 are 1.2.1's variants in order; the others are the port's own. They are append-only
+# and never renumbered.
+
+enum DravyaErrorCode {
+    DRAVYA_ERR_NONE = 0;
+    # A material property is out of its domain.
+    DRAVYA_ERR_INVALID_MATERIAL = 1;
+    # A stress is not usable. No function of this version returns it; nor did 1.2.1's.
+    DRAVYA_ERR_INVALID_STRESS = 2;
+    # A strain is not usable. No function of this version returns it; nor did 1.2.1's.
+    DRAVYA_ERR_INVALID_STRAIN = 3;
+    # A stress went past yield. No function of this version returns it; nor did 1.2.1's.
+    DRAVYA_ERR_YIELD_EXCEEDED = 4;
+    # An iteration did not converge. No function of this version iterates to a tolerance, so none returns it.
+    DRAVYA_ERR_SOLVER_NO_CONVERGENCE = 5;
+    # A divisor is 0.
+    DRAVYA_ERR_DIVISION_BY_ZERO = 6;
+    # An argument is out of its domain.
+    DRAVYA_ERR_INVALID_PARAMETER = 7;
+    # An allocation was refused, where Rust aborts the process.
+    DRAVYA_ERR_OUT_OF_MEMORY = 8;
+    # A JSON document was malformed or did not fit the type.
+    DRAVYA_ERR_DESERIALIZE = 9;
+}
+
+# An error: its code; `what`, the name of the argument, field or method, or the whole message; the value that was
+# refused, for the codes that carry one; why; and a count, of iterations or the byte of a document. The texts are
+# literals, so there is nothing to free.
+struct DravyaError { code; what; value: f64; why; count; }
+
+# Makes `err` no error.
+fn dravya_error_init(err: *DravyaError): i64 {
+    err.code = DRAVYA_ERR_NONE;
+    err.what = "";
+    err.value = 0.0;
+    err.why = "";
+    err.count = 0;
+    return DRAVYA_ERR_NONE;
+}
+
+# Makes `err`, which may be 0, the error `code` and returns the code, so that a function can end
+# `return _dravya_fail(err, ..);`.
+fn _dravya_fail(err: *DravyaError, code, what: cstring, value: f64, why: cstring): i64 {
+    if (err != 0) {
+        err.code = code;
+        err.what = what;
+        err.value = value;
+        err.why = why;
+        err.count = 0;
+    }
+    return code;
+}
+
+# DRAVYA_ERR_INVALID_PARAMETER for the argument `name`.
+fn _dravya_bad(err: *DravyaError, name: cstring, value: f64, why: cstring): i64 {
+    return _dravya_fail(err, DRAVYA_ERR_INVALID_PARAMETER, name, value, why);
+}
+
+# DRAVYA_ERR_DIVISION_BY_ZERO, with 1.2.1's message.
+fn _dravya_by_zero(err: *DravyaError, what: cstring): i64 {
+    return _dravya_fail(err, DRAVYA_ERR_DIVISION_BY_ZERO, what, 0.0, "");
+}
+
+# The name of a code: Rust's variant name for 1 to 7, then the port's own.
+#must_use
+#pure
+fn dravya_error_name(code): cstring {
+    match code {
+        DRAVYA_ERR_NONE => { return "None"; }
+        DRAVYA_ERR_INVALID_MATERIAL => { return "InvalidMaterial"; }
+        DRAVYA_ERR_INVALID_STRESS => { return "InvalidStress"; }
+        DRAVYA_ERR_INVALID_STRAIN => { return "InvalidStrain"; }
+        DRAVYA_ERR_YIELD_EXCEEDED => { return "YieldExceeded"; }
+        DRAVYA_ERR_SOLVER_NO_CONVERGENCE => { return "SolverNoConvergence"; }
+        DRAVYA_ERR_DIVISION_BY_ZERO => { return "DivisionByZero"; }
+        DRAVYA_ERR_INVALID_PARAMETER => { return "InvalidParameter"; }
+        DRAVYA_ERR_OUT_OF_MEMORY => { return "OutOfMemory"; }
+        DRAVYA_ERR_DESERIALIZE => { return "Deserialize"; }
+        _ => { return "Unknown"; }
+    }
+    return "Unknown";
+}
+
+# What a code's text says first.
+#must_use
+#pure
+fn _dravya_error_kind(code): cstring {
+    match code {
+        DRAVYA_ERR_NONE => { return "no error"; }
+        DRAVYA_ERR_INVALID_MATERIAL => { return "invalid material: "; }
+        DRAVYA_ERR_INVALID_STRESS => { return "invalid stress: "; }
+        DRAVYA_ERR_INVALID_STRAIN => { return "invalid strain: "; }
+        DRAVYA_ERR_YIELD_EXCEEDED => { return "yield exceeded: "; }
+        DRAVYA_ERR_SOLVER_NO_CONVERGENCE => { return "solver did not converge: "; }
+        DRAVYA_ERR_DIVISION_BY_ZERO => { return "division by zero: "; }
+        DRAVYA_ERR_INVALID_PARAMETER => { return "invalid parameter: "; }
+        DRAVYA_ERR_OUT_OF_MEMORY => { return "out of memory"; }
+        DRAVYA_ERR_DESERIALIZE => { return "deserialize error: "; }
+        _ => { return "unknown error"; }
+    }
+    return "unknown error";
+}
+
+# Appends the error's text to `out`, as 1.2.1's Display writes it: "invalid parameter: angle = 7 (must be positive)".
+# Returns DRAVYA_ERR_OUT_OF_MEMORY, with `out` as it was, when it does not fit.
+#must_use
+fn dravya_error_display(err: *DravyaError, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var code = err.code;
+    var e = _dravya_buf_cstr(out, _dravya_error_kind(code)) | _dravya_buf_cstr(out, err.what);
+    if (code == DRAVYA_ERR_INVALID_PARAMETER) {
+        e = e | _dravya_buf_cstr(out, " = ") | _dravya_buf_display(out, err.value) | _dravya_buf_cstr(out, " (");
+        e = e | _dravya_buf_cstr(out, err.why) | _dravya_buf_cstr(out, ")");
+    } elif (code == DRAVYA_ERR_SOLVER_NO_CONVERGENCE) {
+        e = e | _dravya_buf_cstr(out, " after ") | _dravya_buf_int(out, err.count)
+        | _dravya_buf_cstr(out, " iterations");
+    } elif (code == DRAVYA_ERR_INVALID_MATERIAL && load8(err.why) != 0) {
+        e = e | _dravya_buf_cstr(out, " ") | _dravya_buf_cstr(out, err.why) | _dravya_buf_cstr(out, ", got ");
+        e = e | _dravya_buf_display(out, err.value);
+    } elif (code == DRAVYA_ERR_DESERIALIZE) {
+        if (load8(err.what) != 0) { e = e | _dravya_buf_cstr(out, ": "); }
+        e = e | _dravya_buf_cstr(out, err.why);
+        if (err.count > 0) { e = e | _dravya_buf_cstr(out, " at byte ") | _dravya_buf_int(out, err.count); }
+    }
+    if (e != DRAVYA_ERR_NONE) { out.len = before; }
+    return e;
+}

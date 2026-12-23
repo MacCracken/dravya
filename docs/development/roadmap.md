@@ -1,95 +1,55 @@
-# Dravya Roadmap
+# dravya roadmap
 
-## Status
-**v1.2.1** — API stable. 15 modules (incl. `bridge`, `integration::soorat`), 366 unit + 10 integration tests (all features), 36 benchmarks, zero panics, `#![forbid(unsafe_code)]`. MSRV 1.100. Second P(-1) audit (1.2.1) fixed hardening return mapping, ASTM rainflow conformance, CLT coupling in progressive failure, thermal yield detection, Paris-law integration, crack-at-hole SIF, and small-section beam guards.
+What is done is in the [changelog](../../CHANGELOG.md); how things stand is in [state.md](state.md).
 
-## Completed (P(-1) Hardening)
-- Material property verification against engineering handbooks
-- Stress invariants (I1, I2, I3, J2), deviatoric stress, octahedral shear
-- Strain deviatoric and effective (von Mises equivalent) strain
-- Elastic constant reverse conversions and plane stress/strain moduli
-- Drucker-Prager yield criterion for pressure-dependent materials
-- Beam distributed loads, torsion, Euler buckling, hollow sections
-- Goodman/Gerber/Soderberg mean-stress corrections
-- Tensor arithmetic (Add, Sub, Mul)
-- Thermal strain/stress on Material
-- hisab integration (eigen_symmetric for principal stresses, EPSILON_F64)
+## Next
 
-## Future Features (demand-gated)
+- **Values without a source** ([sources.md](sources.md), *Open*): the E-glass/epoxy lamina, gray cast iron's yield strength, the
+  degradation factors 0.07 and 0.14, Tada's two fits against the handbook, and the presets with typical values.
+- **Benchmarks on an idle computer**, to replace the [first figures](../benchmarks-rust-v-cyrius.md).
+- **Consumers**: impetus, soorat, kiran/joshua, ushma and sharira still use the Rust crate.
 
-### Plasticity
-- ~~Bilinear hardening model~~ done
-- ~~Power-law hardening (Ramberg-Osgood)~~ done
-- ~~Isotropic/kinematic hardening~~ done (isotropic, kinematic/Prager, combined)
+## Better models
 
-### Fracture Mechanics
-- ~~Stress intensity factor (KI)~~ done (center/edge/penny/finite-width/hole geometries)
-- ~~Fracture toughness (KIc)~~ done (check, critical crack length, energy release)
-- ~~Crack growth (Paris law)~~ done (rate + life prediction)
-- ~~Stress intensity factors KII, KIII (mode II/III)~~ done
-- ~~J-integral~~ done (from SIFs, mode I, mixed-mode, K-from-J roundtrip)
+These models are published simplifications. The port computes each exactly as published; what limits the result is the model.
+A better one is a new function beside the old, so that nobody's numbers change silently.
 
-### Composites
-- ~~Classical laminate theory~~ done (ABD matrix from ply layup)
-- ~~Ply failure criteria (Tsai-Hill, Tsai-Wu)~~ done (+ max stress)
-- ~~Laminate stiffness matrices~~ done (Q, Q-bar, ABD)
+| Model today | What it leaves out | A better one |
+|---|---|---|
+| `ki_center_crack_finite`: Tada's fit | about 0.1 % | Isida's series |
+| `ki_crack_at_hole`: Tada's fit | about 1 % of Bowie's table, and only two cracks | the integral equation solved; Bowie's one-crack case |
+| `critical_crack_length`, `paris_law_life`: a center crack in an infinite plate | the geometry | a factor Y, constant or of the crack length |
+| `paris_law_rate`: Paris | threshold, stress ratio, toughness | Walker, Forman, NASGRO |
+| `kic_from_energy_release` and J: plane strain | plane stress and what is between | a choice of state |
+| `hashin_failure`: S_T = Yc / 2 (Hashin 1980) | the measured transverse shear strength | S_T as a property; Puck, LaRC05 |
+| `tsai_wu_failure_index`: F12* = -1/2 | measured interaction | a biaxial test's value; `_custom` already takes one |
+| `progressive_failure`: fixed factors, uncited | how damage grows | energy-based degradation |
+| laminate theory (Kirchhoff) | transverse shear | first-order shear deformation (Reissner-Mindlin) |
+| `marin_reliability_factor`: 1 - 0.08 z | a scatter that is always 8 % | the coefficient of variation as an argument |
+| `marin_size_factor`: Shigley Eq. 6-20 | anything but rotating bending of a round bar | the effective diameter of other sections |
+| `endurance_limit_estimate`: half the strength, up to 700 MPa | the material | a measured limit |
+| `miners_rule` | the order of loads | Corten-Dolan, or a double linear rule |
+| `rainflow_count` with Goodman | plastic mean stress | Smith-Watson-Topper, Morrow |
+| `neuber_ramberg_osgood` | overestimates strain in plane strain | Glinka's energy density |
+| Hardening models: uniaxial | 3D stress | J2 plasticity with radial return |
+| Prager's linear kinematic hardening | the curve of a real loop | Armstrong-Frederick, Chaboche |
+| `johnson_cook_flow_stress` | history, and rates past 10^4 /s | Zerilli-Armstrong, MTS |
+| Neo-Hookean, incompressible in tension | large stretch | Mooney-Rivlin, Ogden |
+| `euler_buckling_load` | short columns | Johnson's parabola |
+| Beams: Euler-Bernoulli | shear of a short beam | Timoshenko |
+| `bone_density_to_youngs_modulus`: Carter and Hayes | the site, the direction, the strain rate | Morgan's relations by site; the rate as an argument |
+| `bone_density_to_yield_strength`: ash density = 0.6 of the apparent | trabecular bone, measured at 0.46 +- 0.10 | the ash density as an argument |
+| `magnetic_to_magnetostrictive_strain`: (B / Bs)^2 | hysteresis, stress | Jiles-Atherton |
+| `grain_size_to_toughness_scale`: d^-1/2 | the material's constants | Hall-Petch with sigma_0 and k |
+| `temp_material_at`: straight lines between points | the curve between points | monotone cubics |
 
-### Thermal
-- ~~ushma coupling for transient thermal analysis~~ done (feature-gated `thermal` module)
+## New features, when someone needs them
 
-### Fatigue (advanced)
-- ~~Coffin-Manson low-cycle fatigue~~ done
-- ~~Rainflow cycle counting~~ done
-- ~~SN curve interpolation from tabulated data~~ done (log-log interpolation)
-- ~~Marin endurance limit modification factors~~ done
-- ~~Neuber's rule for notch effects~~ done (product + Ramberg-Osgood solver)
+- **thermal** - the grid and network functions take a constraint (they return the state held in all directions)
+- **ushma** - Young's modulus from temperature by itself; until then `DravyaTempMaterial`
+- **khanij** - stiffness of a mineral mixture: Voigt, Reuss, Hill and Hashin-Shtrikman bounds
+- **composite** - an error for a ply that has no thickness
 
-### Constitutive (advanced)
-- ~~Generalized 3D Hooke's law (stiffness/compliance matrices)~~ done
-- ~~Stress-strain tensor conversion via constitutive law~~ done
-- ~~Elastic-perfectly-plastic model~~ done
-- ~~Ramberg-Osgood nonlinear stress-strain~~ done
-- ~~Bilinear hardening (elastic-plastic with tangent modulus)~~ done
-- ~~Temperature-dependent material properties~~ done (TempDependentMaterial with linear interpolation)
+## Not to be done
 
-## Cross-Crate Bridges (done in 1.1.0 / 1.2.0)
-
-- [x] `bridge.rs` module — primitive-value conversions for cross-crate material science
-- [x] **sharira bridge**: bone density → E and yield (Carter-Hayes, Keyak), tendon stress/force, bone safety factor, impact fracture volume
-- [x] **impetus bridge**: collision force (N), contact area (m²) → stress (Pa); impact velocity → strain rate (1/s)
-- [x] **ushma bridge**: thermal strain; thermal gradient → stress scale
-- [x] **bijli bridge**: E-field (V/m) → piezoelectric stress; magnetic flux (T) → magnetostrictive strain
-- [x] **khanij bridge**: mineral fractions → density; grain size → toughness scale
-- [ ] ushma: temperature (K) → Young's modulus scaling (thermal softening) — use `TempDependentMaterial` until demanded
-- [ ] khanij: mineral composition → bulk stiffness (Voigt/Reuss/Hill bounds)
-
-## Soorat Integration (done in 1.2.0)
-
-- [x] `integration/soorat.rs` module — feature-gated `soorat-compat`
-- [x] **Stress/strain field** heatmap data (`StressFieldVisualization`)
-- [x] **Deformed geometry** (`DeformationVisualization`)
-- [x] **Fracture surface** (`FractureVisualization`)
-- [x] **Fatigue map** (`FatigueDamageMap`)
-- [x] Validated `try_*` constructors (1.2.1)
-
-## Backlog (from the 1.2.1 audit, demand-gated)
-
-- **fracture** — single crack at a hole (Bowie one-crack table; current fit is the symmetric pair); geometry factor Y in `critical_crack_length` / `paris_law_life`
-- **composite** — `try_abd_matrix` rejecting non-positive ply thickness; verify the WWFE-I T300/914C strengths against Soden, Hinton & Kaddour (1998) Table 1
-- **constitutive** — 3D J2 radial return for the hardening models (currently uniaxial)
-- **thermal** — let grid/network stress functions take a `ThermalConstraint` (they return the triaxial tensor today)
-
-## v2.0 candidates (breaking — collect, don't ship piecemeal)
-
-- `transient_thermal_stress_1d` → `Result<Vec<_>>` (ushma step errors are logged and stop the run today)
-- `progressive_failure` → return `ProgressiveFailureResult` (the tuple form cannot report convergence)
-- soorat `from_values` / `new` → make the validated `try_*` constructors the only ones
-- `#[non_exhaustive]` on public data structs that are likely to grow (hardening states, `ThermalStepResult`)
-- `Material::thermal_stress` → signed (−E·α·ΔT) to match the `thermal` module
-
-## v1.0.0 Criteria — MET (historical)
-- API frozen
-- Zero unwrap/panic in library code
-- 243 tests (233 unit + 10 integration)
-- 26 golden benchmarks captured
-- All cleanliness gates pass (fmt, clippy, audit, deny, doc)
+Raising the error limit, or making it depend on the function ([ADR 002](../adr/002-one-error-limit.md)).

@@ -1,0 +1,508 @@
+# material.cyr — engineering materials: thirteen ready ones, and one whose properties follow a table over temperature.
+
+# A material: its name, `name_len` bytes at `name`; Young's modulus, the yield and the ultimate tensile strength in Pa;
+# Poisson's ratio; the density in kg/m^3; and the coefficient of thermal expansion in 1/K.
+#
+# `name_owned` is 1 when the name is the material's own memory, which dravya_material_drop frees: a clone's and one read
+# from JSON. The name of a ready material, or of one from dravya_material_new, is borrowed, and has to outlive it.
+# (Rust's `Cow<'static, str>`.)
+struct DravyaMaterial {
+    name; name_len; name_owned; youngs_modulus: f64; poisson_ratio: f64; yield_strength: f64;
+    ultimate_tensile_strength: f64; density: f64; thermal_expansion: f64;
+}
+
+const _DRAVYA_MATERIAL_SIZE = 72;
+const _DRAVYA_MATERIAL_CELLS = 24;                 # where its six numbers start
+
+fn _dravya_material_put(m: *DravyaMaterial, name: cstring, e: f64, nu: f64, y: f64, u: f64, rho: f64, a: f64): i64 {
+    m.name = name;
+    m.name_len = strlen(name);
+    m.name_owned = 0;
+    m.youngs_modulus = e;
+    m.poisson_ratio = nu;
+    m.yield_strength = y;
+    m.ultimate_tensile_strength = u;
+    m.density = rho;
+    m.thermal_expansion = a;
+    return DRAVYA_ERR_NONE;
+}
+
+# Makes `m` a material. DRAVYA_ERR_INVALID_PARAMETER, naming the first that is wrong, unless E > 0, -1 < nu < 0.5, the
+# yield strength >= 0, the ultimate strength >= the yield strength and the density > 0, all of them and the expansion
+# finite.
+#must_use
+fn dravya_material_new(m: *DravyaMaterial, name: cstring, e: f64, nu: f64, yield_strength: f64, ultimate: f64,
+  density: f64, expansion: f64, err: *DravyaError): i64 {
+    var made: DravyaMaterial;
+    _dravya_material_put(&made, name, e, nu, yield_strength, ultimate, density, expansion);
+    var bad = _dravya_material_refuse(&made, err);
+    if (bad == DRAVYA_ERR_NONE) { memcpy(m, &made, _DRAVYA_MATERIAL_SIZE); }
+    return bad;
+}
+
+# DRAVYA_ERR_NONE when the numbers of `m` describe a material.
+fn _dravya_material_refuse(m: *DravyaMaterial, err: *DravyaError): i64 {
+    var x: f64 = m.youngs_modulus;
+    if (f64_is_finite(load64(&x)) == 0 || x <= 0.0) {
+        return _dravya_bad(err, "youngs_modulus", x, "must be positive and finite");
+    }
+    x = m.poisson_ratio;
+    if (x != x || x <= -1.0 || x >= 0.5) { return _dravya_bad(err, "poisson_ratio", x, "must be in (-1, 0.5)"); }
+    x = m.yield_strength;
+    if (f64_is_finite(load64(&x)) == 0 || x < 0.0) {
+        return _dravya_bad(err, "yield_strength", x, "must be non-negative and finite");
+    }
+    x = m.ultimate_tensile_strength;
+    if (f64_is_finite(load64(&x)) == 0 || x < m.yield_strength) {
+        return _dravya_bad(err, "ultimate_tensile_strength", x, "must be finite and >= yield_strength");
+    }
+    x = m.density;
+    if (f64_is_finite(load64(&x)) == 0 || x <= 0.0) {
+        return _dravya_bad(err, "density", x, "must be positive and finite");
+    }
+    x = m.thermal_expansion;
+    if (f64_is_finite(load64(&x)) == 0) { return _dravya_bad(err, "thermal_expansion", x, "must be finite"); }
+    return DRAVYA_ERR_NONE;
+}
+
+# Frees the name if it is the material's own.
+fn dravya_material_drop(m: *DravyaMaterial): i64 {
+    if (m.name_owned == 1) { fl_free(m.name); }
+    m.name = "";
+    m.name_len = 0;
+    m.name_owned = 0;
+    return DRAVYA_ERR_NONE;
+}
+
+# Makes `out` a copy of `m` with a name of its own, to be dropped. DRAVYA_ERR_OUT_OF_MEMORY leaves `out` as it was.
+#must_use
+fn dravya_material_clone(m: *DravyaMaterial, out: *DravyaMaterial): i64 {
+    var p = fl_alloc(m.name_len + 1);
+    if (p == 0) { return DRAVYA_ERR_OUT_OF_MEMORY; }
+    memcpy(p, m.name, m.name_len);
+    store8(p + m.name_len, 0);
+    if (out != m) { memcpy(out, m, _DRAVYA_MATERIAL_SIZE); }
+    out.name = p;
+    out.name_owned = 1;
+    return DRAVYA_ERR_NONE;
+}
+
+# Whether two materials have the same name and the same numbers.
+#must_use
+fn dravya_material_eq(a: *DravyaMaterial, b: *DravyaMaterial): i64 {
+    var p = a;
+    var q = b;
+    if (a.name_len != b.name_len || memeq(a.name, b.name, a.name_len) == 0) { return 0; }
+    return _dravya_cells_eq(p + _DRAVYA_MATERIAL_CELLS, q + _DRAVYA_MATERIAL_CELLS, 6);
+}
+
+# What follows from its numbers ----------------------------------------------------------------------------------------
+
+# Shear modulus: E / (2 (1 + nu)).
+#must_use
+fn dravya_material_shear_modulus(m: *DravyaMaterial): f64 {
+    return dravya_shear_modulus(m.youngs_modulus, m.poisson_ratio);
+}
+
+# Bulk modulus: E / (3 (1 - 2 nu)).
+#must_use
+fn dravya_material_bulk_modulus(m: *DravyaMaterial): f64 {
+    return dravya_bulk_modulus(m.youngs_modulus, m.poisson_ratio);
+}
+
+# First Lame parameter.
+#must_use
+fn dravya_material_lame_lambda(m: *DravyaMaterial): f64 {
+    return dravya_lame_lambda(m.youngs_modulus, m.poisson_ratio);
+}
+
+# Free thermal strain of a change of temperature: alpha dT.
+#must_use
+fn dravya_material_thermal_strain(m: *DravyaMaterial, delta_t: f64): f64 {
+    return _drx_fmul(m.thermal_expansion, delta_t);
+}
+
+# E alpha dT, positive for heating. The stress in a bar held at both ends is its negative: compression on heating.
+#must_use
+fn dravya_material_thermal_stress(m: *DravyaMaterial, delta_t: f64): f64 {
+    return _dravya_product(m.youngs_modulus, m.thermal_expansion, delta_t, 1.0);
+}
+
+# Ready materials ------------------------------------------------------------------------------------------------------
+
+# Structural steel (ASTM A36 / S275). Rust's `Material::default()` too.
+fn dravya_material_steel(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Steel", 200000000000.0, 0.3, 250000000.0, 400000000.0, 7850.0, 0.000012);
+}
+
+# Aluminum 6061-T6.
+fn dravya_material_aluminum(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Aluminum 6061-T6", 69000000000.0, 0.33, 276000000.0, 310000000.0, 2700.0,
+      0.0000236);
+}
+
+# Copper, annealed (C11000, temper OS050; MakeItFrom, after ASM Handbook vol. 2). The density is pure copper's.
+fn dravya_material_copper(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Copper", 120000000000.0, 0.34, 69000000.0, 220000000.0, 8960.0, 0.000017);
+}
+
+# Titanium Ti-6Al-4V, annealed (Aerospace Specification Metals' datasheet; the expansion is that of 20 to 100 C).
+fn dravya_material_titanium(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Titanium Ti-6Al-4V", 113800000000.0, 0.342, 880000000.0, 950000000.0, 4430.0,
+      0.0000086);
+}
+
+# Soda-lime glass. It is brittle: its yield strength is the tensile fracture strength.
+fn dravya_material_glass(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Glass", 70000000000.0, 0.22, 33000000.0, 33000000.0, 2500.0, 0.000009);
+}
+
+# Natural rubber, vulcanized. Compounds differ much; the yield strength is about the tensile strength.
+fn dravya_material_rubber(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Rubber", 10000000.0, 0.49, 15000000.0, 15000000.0, 1100.0, 0.00012);
+}
+
+# Concrete of normal strength (C30). Its yield strength is the compressive strength; in tension it holds about 3 MPa.
+fn dravya_material_concrete(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Concrete", 30000000000.0, 0.2, 30000000.0, 30000000.0, 2400.0, 0.000012);
+}
+
+# Oak along the grain. Across it the values differ much.
+fn dravya_material_wood_oak(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Oak", 12000000000.0, 0.35, 40000000.0, 60000000.0, 600.0, 0.000005);
+}
+
+# Carbon fiber composite, unidirectional, about 60 % fiber of intermediate modulus, along the fibers. It is brittle: its
+# yield strength is the ultimate tensile strength.
+fn dravya_material_carbon_fiber(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Carbon Fiber", 181000000000.0, 0.27, 1800000000.0, 1800000000.0, 1600.0,
+      -0.0000005);
+}
+
+# Stainless steel 304, austenitic.
+fn dravya_material_stainless_steel_304(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Stainless Steel 304", 193000000000.0, 0.29, 215000000.0, 505000000.0, 8000.0,
+      0.0000173);
+}
+
+# Gray cast iron (ASTM class 40), brittle in tension. 1.2.1 calls its yield strength the 0.2 % proof stress; the
+# number is also the class's least tensile strength, 40 ksi, and is to be checked (docs/development/sources.md).
+fn dravya_material_cast_iron(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Gray Cast Iron", 130000000000.0, 0.26, 276000000.0, 293000000.0, 7200.0, 0.0000108);
+}
+
+# Brass, free-cutting (C36000).
+fn dravya_material_brass(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "Brass C36000", 100000000000.0, 0.31, 140000000.0, 340000000.0, 8500.0, 0.0000205);
+}
+
+# High-density polyethylene.
+fn dravya_material_hdpe(m: *DravyaMaterial): i64 {
+    return _dravya_material_put(m, "HDPE", 1100000000.0, 0.42, 26000000.0, 33000000.0, 950.0, 0.00012);
+}
+
+# Text -----------------------------------------------------------------------------------------------------------------
+
+# Appends x with `decimals` digits after the point.
+#must_use
+fn _dravya_buf_fixed(out: *DravyaBuf, x: f64, decimals): i64 {
+    var text[_DRAVYA_F64_TEXT];
+    return _dravya_buf_append(out, &text, fmt_float_fixed_buf(load64(&x), &text, decimals), 1);
+}
+
+# Appends the material's text as 1.2.1's Display writes it: "Steel: E=200.0 GPa, v=0.30, σ_y=250 MPa, ρ=7850 kg/m³".
+#must_use
+fn dravya_material_display(m: *DravyaMaterial, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = _dravya_buf_append(out, m.name, m.name_len, 1) | _dravya_buf_cstr(out, ": E=");
+    e = e | _dravya_buf_fixed(out, _drx_fdiv(m.youngs_modulus, 1000000000.0), 1) | _dravya_buf_cstr(out, " GPa, v=");
+    e = e | _dravya_buf_fixed(out, m.poisson_ratio, 2) | _dravya_buf_cstr(out, ", σ_y=");
+    e = e | _dravya_buf_fixed(out, _drx_fdiv(m.yield_strength, 1000000.0), 0) | _dravya_buf_cstr(out, " MPa, ρ=");
+    e = e | _dravya_buf_fixed(out, m.density, 0) | _dravya_buf_cstr(out, " kg/m³");
+    if (e != DRAVYA_ERR_NONE) { out.len = before; }
+    return e;
+}
+
+# Properties over temperature ------------------------------------------------------------------------------------------
+
+# A material whose properties are known at some temperatures, in K, and lie on straight lines between them. Its memory
+# is its own: drop it.
+struct DravyaTempMaterial { name; name_len; points: DravyaBuf; }
+
+# A point: a temperature, and the material there.
+const _DRAVYA_POINT_SIZE = 80;
+
+fn _dravya_temp_points(t: *DravyaTempMaterial): *DravyaBuf {
+    var p = t;
+    return p + offsetof(DravyaTempMaterial, points);
+}
+
+# The temperature of point k, and its material.
+#must_use
+fn _dravya_temp_at(t: *DravyaTempMaterial, k): f64 {
+    var x: f64 = load64(t.points.ptr + k * _DRAVYA_POINT_SIZE);
+    return x;
+}
+#must_use
+fn _dravya_temp_material(t: *DravyaTempMaterial, k): i64 {
+    return t.points.ptr + k * _DRAVYA_POINT_SIZE + 8;
+}
+
+# Makes `t` a table of `n` materials at the temperatures given, in any order; the names and the numbers are copied.
+# Where two temperatures are equal, their order stays.
+#
+# DRAVYA_ERR_INVALID_MATERIAL without a point, DRAVYA_ERR_INVALID_PARAMETER for a temperature that is not finite, and
+# DRAVYA_ERR_OUT_OF_MEMORY. The materials are taken as they are.
+#must_use
+fn dravya_temp_material_new(t: *DravyaTempMaterial, name: cstring, temperatures: *f64, materials: *DravyaMaterial, n,
+  err: *DravyaError): i64 {
+    return _dravya_temp_new(t, name, strlen(name), temperatures, 8, materials, _DRAVYA_MATERIAL_SIZE, n, err);
+}
+
+# The same, with the k-th temperature k * tstep bytes after the first, and the materials mstep.
+fn _dravya_temp_new(t: *DravyaTempMaterial, name, name_len, temps, tstep, mats, mstep, n, err: *DravyaError): i64 {
+    if (n <= 0) {
+        return _dravya_fail(err, DRAVYA_ERR_INVALID_MATERIAL, "at least one temperature point required", 0.0, "");
+    }
+    var k = 0;
+    while (k < n) {
+        if (f64_is_finite(load64(temps + k * tstep)) == 0) {
+            return _dravya_bad(err, "temperature", load64(temps + k * tstep), "must be finite");
+        }
+        k = k + 1;
+    }
+    var made: DravyaTempMaterial;
+    var points = _dravya_temp_points(&made);
+    dravya_buf_init(points, 0);
+    made.name_len = name_len;
+    made.name = fl_alloc(name_len + 1);
+    var order: DravyaBuf;
+    dravya_buf_init(&order, 0);
+    var e = _dravya_buf_reserve(points, n, _DRAVYA_POINT_SIZE) | _dravya_buf_reserve(&order, 2 * n, 8);
+    if (made.name != 0) {
+        memcpy(made.name, name, name_len);
+        store8(made.name + name_len, 0);
+    } else { e = DRAVYA_ERR_OUT_OF_MEMORY; }
+    if (e == DRAVYA_ERR_NONE) {
+        var from = _dravya_temp_order(temps, tstep, order.ptr, n);
+        k = 0;
+        while (k < n && e == DRAVYA_ERR_NONE) {
+            var i = load64(from + 8 * k);
+            var at = made.points.ptr + k * _DRAVYA_POINT_SIZE;
+            store64(at, load64(temps + i * tstep));
+            e = dravya_material_clone(mats + i * mstep, at + 8);
+            if (e == DRAVYA_ERR_NONE) { made.points.len = k + 1; }
+            k = k + 1;
+        }
+    }
+    dravya_buf_drop(&order);
+    if (e != DRAVYA_ERR_NONE) {
+        dravya_temp_material_drop(&made);
+        return _dravya_fail(err, DRAVYA_ERR_OUT_OF_MEMORY, "", 0.0, "");
+    }
+    memcpy(t, &made, sizeof(DravyaTempMaterial));
+    return DRAVYA_ERR_NONE;
+}
+
+# The numbers 0 to n - 1 in the order of their temperatures, by merging, in the 2 n words at `space`. Returns where they
+# are.
+fn _dravya_temp_order(temps, tstep, space, n): i64 {
+    var a = space;
+    var b = space + 8 * n;
+    var k = 0;
+    while (k < n) { store64(a + 8 * k, k); k = k + 1; }
+    var run = 1;
+    while (run < n) {
+        var lo = 0;
+        while (lo < n) {
+            var mid = lo + run;
+            if (mid > n) { mid = n; }
+            var hi = mid + run;
+            if (hi > n) { hi = n; }
+            var i = lo;
+            var j = mid;
+            k = lo;
+            while (k < hi) {
+                var left = i < mid;
+                if (left == 1 && j < hi) {
+                    var x: f64 = load64(temps + load64(a + 8 * i) * tstep);
+                    var y: f64 = load64(temps + load64(a + 8 * j) * tstep);
+                    left = x <= y;
+                }
+                if (left == 1) { store64(b + 8 * k, load64(a + 8 * i)); i = i + 1; }
+                else { store64(b + 8 * k, load64(a + 8 * j)); j = j + 1; }
+                k = k + 1;
+            }
+            lo = hi;
+        }
+        var c = a;
+        a = b;
+        b = c;
+        run = 2 * run;
+    }
+    return a;
+}
+
+# Frees the table.
+fn dravya_temp_material_drop(t: *DravyaTempMaterial): i64 {
+    var k = 0;
+    while (k < t.points.len) {
+        dravya_material_drop(_dravya_temp_material(t, k));
+        k = k + 1;
+    }
+    dravya_buf_drop(_dravya_temp_points(t));
+    if (t.name != 0) { fl_free(t.name); }
+    t.name = 0;
+    t.name_len = 0;
+    return DRAVYA_ERR_NONE;
+}
+
+# Makes `out` a copy of `t`, to be dropped. DRAVYA_ERR_OUT_OF_MEMORY leaves `out` as it was.
+#must_use
+fn dravya_temp_material_clone(t: *DravyaTempMaterial, out: *DravyaTempMaterial): i64 {
+    return _dravya_temp_new(out, t.name, t.name_len, t.points.ptr, _DRAVYA_POINT_SIZE, t.points.ptr + 8,
+      _DRAVYA_POINT_SIZE, t.points.len, 0);
+}
+
+# The lowest and the highest temperature of the table.
+#must_use
+fn dravya_temp_material_range(t: *DravyaTempMaterial): (f64, f64) {
+    return (_dravya_temp_at(t, 0), _dravya_temp_at(t, t.points.len - 1));
+}
+
+# The material at a temperature, into `out`: on the line between the two points around it, or the nearest point outside
+# the table. A NaN takes the hottest point, with a warning. The name is that point's, or the colder one's, and stays the
+# table's: clone the material if it is to outlive that.
+fn dravya_temp_material_at(t: *DravyaTempMaterial, temperature: f64, out: *DravyaMaterial): i64 {
+    var cells = out;
+    var last = t.points.len - 1;
+    if (temperature != temperature) {
+        _dravya_warn("material: temp_material_at: NaN temperature, taking the highest", 0.0, 0.0);
+        temperature = _dravya_temp_at(t, last);
+    }
+    var hi = 0;
+    while (hi < last && _dravya_temp_at(t, hi) < temperature) { hi = hi + 1; }
+    if (hi > 0 && temperature >= _dravya_temp_at(t, last)) { hi = last; }
+    var lo = hi;
+    if (hi > 0 && _dravya_temp_at(t, hi) > temperature) { lo = hi - 1; }
+    memcpy(out, _dravya_temp_material(t, lo), _DRAVYA_MATERIAL_SIZE);
+    out.name_owned = 0;
+    if (lo == hi) { return DRAVYA_ERR_NONE; }
+    var k = _DRAVYA_MATERIAL_CELLS;
+    while (k < _DRAVYA_MATERIAL_SIZE) {
+        var x: f64 = load64(_dravya_temp_material(t, lo) + k);
+        var y: f64 = load64(_dravya_temp_material(t, hi) + k);
+        x = _dravya_between(_dravya_temp_at(t, lo), x, _dravya_temp_at(t, hi), y, temperature);
+        store64(cells + k, load64(&x));
+        k = k + 8;
+    }
+    return DRAVYA_ERR_NONE;
+}
+
+# The value at t of the line through (t0, x) and (t1, y): (x (t1 - t) + y (t - t0)) / (t1 - t0).
+fn _dravya_between(t0: f64, x: f64, t1: f64, y: f64, t: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var n = _drx_add(&w, _drx_mulf(&w, _drx_gap(&w, t1, t), x), _drx_mulf(&w, _drx_gap(&w, t, t0), y));
+    return _drx_quot(&w, n, _drx_gap(&w, t1, t0));
+}
+
+# JSON -----------------------------------------------------------------------------------------------------------------
+# A material is an object of its name and its six numbers, which are taken as they are: pass them to dravya_material_new
+# to have them judged. A table of points is {"name":..,"points":[[T,{..}],..]}, and reading one goes through
+# dravya_temp_material_new's checks.
+
+#must_use
+fn _dravya_material_shape(): cstring {
+    return "youngs_modulus\0poisson_ratio\0yield_strength\0ultimate_tensile_strength\0density\0thermal_expansion\0";
+}
+
+# Appends the material at `m` as an object.
+#must_use
+fn _dravya_material_put_json(m: *DravyaMaterial, out: *DravyaBuf): i64 {
+    var p = m;
+    return _dravya_buf_cstr(out, "{\"name\":") | _dravya_json_put_str(out, m.name, m.name_len)
+    | _dravya_json_put_fields(out, p + _DRAVYA_MATERIAL_CELLS, _dravya_material_shape()) | _dravya_buf_cstr(out, "}");
+}
+
+# Reads the node `v` as a material whose name is the tree's, at `m`, which has room for it whatever the outcome.
+fn _dravya_material_read(r: *DravyaJson, v, m: *DravyaMaterial): i64 {
+    v = _dravya_json_struct(r, v, 7);
+    var name = _dravya_json_str(r, _dravya_json_field(r, v, 0, "name"));
+    m.name = "";
+    m.name_len = 0;
+    m.name_owned = 0;
+    if (name != 0) {
+        m.name = str_data(name);
+        m.name_len = str_len(name);
+    }
+    var p = m;
+    return _dravya_json_fields(r, v, 1, _dravya_material_shape(), 0, p + _DRAVYA_MATERIAL_CELLS);
+}
+
+#must_use
+fn dravya_material_to_json(m: *DravyaMaterial, out: *DravyaBuf): i64 {
+    var before = out.len;
+    return _dravya_json_wrote(out, before, _dravya_material_put_json(m, out));
+}
+
+# The material read has a name of its own: drop it.
+#must_use
+fn dravya_material_from_json(m: *DravyaMaterial, p, n, err: *DravyaError): i64 {
+    var read: DravyaMaterial;
+    var made: DravyaMaterial;
+    var r: DravyaJson;
+    _dravya_material_read(&r, _dravya_json_open(&r, p, n, err), &read);
+    if (r.code == DRAVYA_ERR_NONE && dravya_material_clone(&read, &made) != DRAVYA_ERR_NONE) { _dravya_json_full(&r); }
+    var e = _dravya_json_close(&r);
+    if (e == DRAVYA_ERR_NONE) { memcpy(m, &made, _DRAVYA_MATERIAL_SIZE); }
+    return e;
+}
+
+#must_use
+fn dravya_temp_material_to_json(t: *DravyaTempMaterial, out: *DravyaBuf): i64 {
+    var points: *DravyaBuf = _dravya_temp_points(t);
+    var before = out.len;
+    var e = _dravya_buf_cstr(out, "{\"name\":") | _dravya_json_put_str(out, t.name, t.name_len)
+    | _dravya_buf_cstr(out, ",\"points\":[");
+    var k = 0;
+    while (k < points.len) {
+        var at = points.ptr + k * _DRAVYA_POINT_SIZE;
+        e = e | _dravya_json_put_comma(out) | _dravya_buf_cstr(out, "[") | _dravya_json_put_f64(out, load64(at))
+        | _dravya_buf_cstr(out, ",") | _dravya_material_put_json(at + 8, out) | _dravya_buf_cstr(out, "]");
+        k = k + 1;
+    }
+    e = e | _dravya_buf_cstr(out, "]}");
+    return _dravya_json_wrote(out, before, e);
+}
+
+# The table read has to be dropped. What dravya_temp_material_new refuses is refused with its code and reason.
+#must_use
+fn dravya_temp_material_from_json(t: *DravyaTempMaterial, p, n, err: *DravyaError): i64 {
+    var r: DravyaJson;
+    var v = _dravya_json_struct(&r, _dravya_json_open(&r, p, n, err), 2);
+    var name = _dravya_json_str(&r, _dravya_json_field(&r, v, 0, "name"));
+    var list = _dravya_json_field(&r, v, 1, "points");
+    var count = _dravya_json_array(&r, list, -1);
+    var read: DravyaBuf;
+    dravya_buf_init(&read, 0);
+    if (_dravya_buf_reserve(&read, count, _DRAVYA_POINT_SIZE) != DRAVYA_ERR_NONE) { _dravya_json_full(&r); }
+    var k = 0;
+    while (k < count && r.code == DRAVYA_ERR_NONE) {
+        r.name = "points";
+        var pair = bayan_json_v_arr_get(list, k);
+        if (_dravya_json_array(&r, pair, 2) == 2) {
+            var at = read.ptr + k * _DRAVYA_POINT_SIZE;
+            var x: f64 = _dravya_json_f64(&r, bayan_json_v_arr_get(pair, 0));
+            store64(at, load64(&x));
+            _dravya_material_read(&r, bayan_json_v_arr_get(pair, 1), at + 8);
+        }
+        k = k + 1;
+    }
+    if (r.code == DRAVYA_ERR_NONE) {
+        r.code = _dravya_temp_new(t, str_data(name), str_len(name), read.ptr, _DRAVYA_POINT_SIZE, read.ptr + 8,
+          _DRAVYA_POINT_SIZE, count, err);
+    }
+    dravya_buf_drop(&read);
+    return _dravya_json_close(&r);
+}

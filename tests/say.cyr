@@ -1,0 +1,53 @@
+# say.cyr — what the behaviour suites share.
+
+# Asserts that x and y are the same binary64, -0 and a NaN included.
+fn same(x: f64, y: f64, what: cstring): i64 {
+    if (load64(&x) != load64(&y)) {
+        fmt_hex(load64(&x));
+        println(" is what came");
+    }
+    assert_eq(load64(&x), load64(&y), what);
+    return 0;
+}
+
+# Asserts that `b` holds the text `want`, and empties it.
+fn says(b: *DravyaBuf, want: cstring, what: cstring): i64 {
+    var ok = b.len == strlen(want) && memeq(b.ptr, want, b.len) == 1;
+    if (ok == 0) {
+        print("  got ", 6);
+        if (b.len > 0) { print(b.ptr, b.len); }
+        println("");
+    }
+    assert_eq(ok, 1, what);
+    b.len = 0;
+    return 0;
+}
+
+# Asserts the text of an error.
+fn tells(err: *DravyaError, want: cstring): i64 {
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    assert_eq(dravya_error_display(err, &b), DRAVYA_ERR_NONE, "a text");
+    says(&b, want, want);
+    dravya_buf_drop(&b);
+    return 0;
+}
+
+# The k-th f64 at p.
+fn cell(p, k): f64 {
+    var x: f64 = load64(p + 8 * k);
+    return x;
+}
+
+# An allocator that has nothing to give.
+struct Empty { alloc_fn; realloc_fn; free_fn; reset_fn; state; }
+fn _empty_alloc(s, n): i64 { return 0; }
+fn _empty_free(s, p): i64 { return 0; }
+fn empty_allocator(a: *Empty): i64 {
+    a.alloc_fn = &_empty_alloc;
+    a.realloc_fn = &_empty_alloc;
+    a.free_fn = &_empty_free;
+    a.reset_fn = &_empty_free;
+    a.state = 0;
+    return 0;
+}

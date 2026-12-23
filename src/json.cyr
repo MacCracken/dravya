@@ -1,0 +1,316 @@
+# json.cyr — the parts every type's JSON is made of.
+#
+# A `_to_json` function appends what serde_json writes for 1.2.1's type, byte for byte: each number in the shortest form
+# that reads back as itself, `null` for a NaN or an infinity. A `_from_json` function reads what serde_json reads, and
+# rounds each number once to nearest. Both return DRAVYA_ERR_NONE or a code, and change their output only when they
+# succeed.
+#
+# bayan reads a document with one call inside another for each level of nesting, 128 at the most, whatever the document
+# is of: that takes up to 116 KB of stack, which a thread that reads JSON from outside has to have. (muharrir's and
+# brahmanda's src/json.cyr.)
+
+# Writing --------------------------------------------------------------------------------------------------------------
+# Each appends to `out` and returns DRAVYA_ERR_NONE or DRAVYA_ERR_OUT_OF_MEMORY, so a codec ORs the results.
+
+# The outcome `e` of appending from out.len = `before` on: a failure takes back what was written.
+fn _dravya_json_wrote(out: *DravyaBuf, before, e): i64 {
+    if (e != DRAVYA_ERR_NONE) { out.len = before; }
+    return e;
+}
+
+# Appends a comma, unless an object or an array has just been opened.
+#must_use
+fn _dravya_json_put_comma(out: *DravyaBuf): i64 {
+    if (out.len == 0) { return DRAVYA_ERR_NONE; }
+    var last = load8(out.ptr + out.len - 1);
+    if (last == 123 || last == 91) { return DRAVYA_ERR_NONE; }
+    return _dravya_buf_cstr(out, ",");
+}
+
+# Appends `"name":`, with a comma before it unless it is the object's first field.
+#must_use
+fn _dravya_json_put_key(out: *DravyaBuf, name: cstring): i64 {
+    return _dravya_json_put_comma(out) | _dravya_buf_cstr(out, "\"") | _dravya_buf_cstr(out, name)
+    | _dravya_buf_cstr(out, "\":");
+}
+
+#must_use
+fn _dravya_json_put_f64(out: *DravyaBuf, x: f64): i64 {
+    var text[_DRAVYA_F64_TEXT];
+    return _dravya_buf_append(out, &text, bayan_f64_to_json_serde(load64(&x), &text), 1);
+}
+
+# Appends n, all 64 bits of it a magnitude.
+#must_use
+fn _dravya_json_put_count(out: *DravyaBuf, n): i64 {
+    if (n >= 0) { return _dravya_buf_int(out, n); }
+    var tens = (n >> 1) / 5;
+    return _dravya_buf_int(out, tens) | _dravya_buf_int(out, n - 10 * tens);
+}
+
+# Appends the `n` bytes at `p` in quotes with serde_json's escapes: `\"`, `\\`, `\b \t \n \f \r`, and \u00xx for the
+# other control characters.
+#must_use
+fn _dravya_json_put_str(out: *DravyaBuf, p, n): i64 {
+    var e = _dravya_buf_cstr(out, "\"");
+    var from = 0;                                  # what is unwritten starts here
+    var i = 0;
+    while (i < n) {
+        var ch = load8(p + i);
+        if (ch < 32 || ch == 34 || ch == 92) {
+            e = e | _dravya_buf_append(out, p + from, i - from, 1) | _dravya_json_escape(out, ch);
+            from = i + 1;
+        }
+        i = i + 1;
+    }
+    return e | _dravya_buf_append(out, p + from, n - from, 1) | _dravya_buf_cstr(out, "\"");
+}
+
+# Appends the escape of `ch`.
+#must_use
+fn _dravya_json_escape(out: *DravyaBuf, ch): i64 {
+    match ch {
+        34 => { return _dravya_buf_cstr(out, "\\\""); }
+        92 => { return _dravya_buf_cstr(out, "\\\\"); }
+        8 => { return _dravya_buf_cstr(out, "\\b"); }
+        9 => { return _dravya_buf_cstr(out, "\\t"); }
+        10 => { return _dravya_buf_cstr(out, "\\n"); }
+        12 => { return _dravya_buf_cstr(out, "\\f"); }
+        13 => { return _dravya_buf_cstr(out, "\\r"); }
+        _ => { }
+    }
+    var hex = "0123456789abcdef";
+    return _dravya_buf_cstr(out, "\\u00") | _dravya_buf_append(out, hex + (ch >> 4), 1, 1)
+    | _dravya_buf_append(out, hex + (ch & 15), 1, 1);
+}
+
+# Appends the `n` f64s at `p` as an array.
+#must_use
+fn _dravya_json_put_cells(out: *DravyaBuf, p, n): i64 {
+    var e = _dravya_buf_cstr(out, "[");
+    var i = 0;
+    while (i < n) {
+        e = e | _dravya_json_put_comma(out) | _dravya_json_put_f64(out, load64(p + 8 * i));
+        i = i + 1;
+    }
+    return e | _dravya_buf_cstr(out, "]");
+}
+
+# Appends the `n` rows of `width` f64s at `p` as an array of arrays.
+#must_use
+fn _dravya_json_put_rows(out: *DravyaBuf, p, n, width): i64 {
+    var e = _dravya_buf_cstr(out, "[");
+    var i = 0;
+    while (i < n) {
+        e = e | _dravya_json_put_comma(out) | _dravya_json_put_cells(out, p + 8 * width * i, width);
+        i = i + 1;
+    }
+    return e | _dravya_buf_cstr(out, "]");
+}
+
+# Reading --------------------------------------------------------------------------------------------------------------
+# bayan parses the document into a tree, and these read the tree by serde's rules. The first thing wrong is kept, and
+# every read after it does nothing, so a codec reads its fields in a row and looks at the outcome once.
+
+# A document being read. `code` is the first failure's, `err` the caller's record for its text, or 0, and `name` the
+# field last looked up.
+struct DravyaJson { mem: DravyaRegion; code; err; name; }
+
+# The region inside `r`, which holds the tree.
+#must_use
+fn _dravya_json_mem(r: *DravyaJson): *DravyaRegion {
+    var p = r;
+    return p + offsetof(DravyaJson, mem);
+}
+
+# Parses the `n` bytes at `p`, one JSON value with blanks around it, for `r`. Returns the tree's root, or 0 when the
+# bytes are not that or memory ran out. Pair it with _dravya_json_close, whatever it returns.
+fn _dravya_json_open(r: *DravyaJson, p, n, err: *DravyaError): i64 {
+    _dravya_region_init(_dravya_json_mem(r));
+    r.code = DRAVYA_ERR_NONE;
+    r.err = err;
+    r.name = "";
+    if (p == 0 || n < 0) { return _dravya_json_refuse(r, "no document"); }
+    var ps[_JP_STATE_SIZE];
+    var keep = JSON_OPT_KEEP_DUPLICATES | JSON_OPT_KEEP_OUT_OF_RANGE;        # serde minds them only in fields it reads
+    var v = bayan_json_v_parse_opts_a(_dravya_json_mem(r), &ps, p, n, keep, 0);
+    if (v != 0 && r.mem.refused == 0) { return v; }
+    _dravya_json_refuse(r, bayan_json_state_error(&ps));
+    if (err != 0 && r.code == DRAVYA_ERR_DESERIALIZE) { err.count = bayan_json_state_error_pos(&ps); }
+    return 0;
+}
+
+# Frees the tree. Returns the read's outcome: DRAVYA_ERR_NONE, DRAVYA_ERR_DESERIALIZE or DRAVYA_ERR_OUT_OF_MEMORY.
+fn _dravya_json_close(r: *DravyaJson): i64 {
+    _dravya_region_drop(_dravya_json_mem(r));
+    return r.code;
+}
+
+# Fails the read, unless it has failed already: "<field>: <why>". Returns 0.
+fn _dravya_json_refuse(r: *DravyaJson, why: cstring): i64 {
+    if (r.code != DRAVYA_ERR_NONE) { return 0; }
+    r.code = DRAVYA_ERR_DESERIALIZE;
+    if (r.mem.refused == 1) { return _dravya_json_full(r); }
+    _dravya_fail(r.err, DRAVYA_ERR_DESERIALIZE, r.name, 0.0, why);
+    return 0;
+}
+
+# Fails the read for want of memory. Returns 0.
+fn _dravya_json_full(r: *DravyaJson): i64 {
+    r.code = _dravya_fail(r.err, DRAVYA_ERR_OUT_OF_MEMORY, "", 0.0, "");
+    return 0;
+}
+
+# Refuses the node `v` as not `what`, or as missing. Returns 0.
+fn _dravya_json_not(r: *DravyaJson, v, what: cstring): i64 {
+    if (v == 0) { return _dravya_json_refuse(r, "missing"); }
+    return _dravya_json_refuse(r, what);
+}
+
+# The node `v` as a struct of `n` fields, which serde reads from an object by name or an array by position: v, or 0 when
+# it is neither.
+fn _dravya_json_struct(r: *DravyaJson, v, n): i64 {
+    if (r.code != DRAVYA_ERR_NONE) { return 0; }
+    if (bayan_json_v_is_obj(v)) { return v; }
+    if (bayan_json_v_is_arr(v) && bayan_json_v_arr_len(v) <= n) { return v; }
+    return _dravya_json_not(r, v, "expected an object with the type's fields");
+}
+
+# Field `i`, named `name`, of the struct node `v`: its node, or 0 when it is absent or the read has failed. An object
+# that names it twice is refused; names the type does not have are passed over.
+fn _dravya_json_field(r: *DravyaJson, v, i, name: cstring): i64 {
+    if (r.code != DRAVYA_ERR_NONE) { return 0; }
+    r.name = name;
+    if (bayan_json_v_is_arr(v)) { return bayan_json_v_arr_get(v, i); }
+    if (bayan_json_v_obj_count_by_cstr(v, name) > 1) { return _dravya_json_refuse(r, "given twice"); }
+    return bayan_json_v_obj_get_by_cstr(v, name);
+}
+
+# The node `v` as an f64: any JSON number that rounds to a finite one.
+fn _dravya_json_f64(r: *DravyaJson, v): f64 {
+    var x: f64 = bayan_json_v_float(v);          # 0 for anything but a number
+    if (bayan_json_v_is_float(v) || bayan_json_v_is_int(v) || bayan_json_v_is_uint(v)) {
+        if (f64_is_finite(load64(&x)) == 0) { _dravya_json_refuse(r, "the number is out of range"); }
+    } else {
+        _dravya_json_not(r, v, "expected a number");
+    }
+    return x;
+}
+
+# The node `v` as a count, 0 to 2^64 - 1.
+fn _dravya_json_count(r: *DravyaJson, v): i64 {
+    if (bayan_json_v_is_uint(v)) { return bayan_json_v_uint(v); }
+    if (bayan_json_v_is_int(v) && bayan_json_v_int(v) >= 0) { return bayan_json_v_int(v); }
+    return _dravya_json_not(r, v, "expected a whole number that is not negative");
+}
+
+# The node `v` as a text, or 0. It is the tree's.
+fn _dravya_json_str(r: *DravyaJson, v): i64 {
+    if (bayan_json_v_is_str(v)) { return bayan_json_v_str(v); }
+    return _dravya_json_not(r, v, "expected a text");
+}
+
+# The node `v` as an array of `n` elements, of any number with n = -1. Returns how many it has, 0 when it is not that.
+fn _dravya_json_array(r: *DravyaJson, v, n): i64 {
+    if (bayan_json_v_is_arr(v) == 0) { return _dravya_json_not(r, v, "expected an array"); }
+    var count = bayan_json_v_arr_len(v);
+    if (n >= 0 && count != n) { return _dravya_json_refuse(r, "an array of the wrong length"); }
+    return count;
+}
+
+# The node `v` as an array of `n` f64s, put at `out`, which has room for them whatever the outcome.
+fn _dravya_json_cells(r: *DravyaJson, v, n, out): i64 {
+    if (_dravya_json_array(r, v, n) != n) { return 0; }
+    var i = 0;
+    while (i < n) {
+        var x: f64 = _dravya_json_f64(r, bayan_json_v_arr_get(v, i));
+        store64(out + 8 * i, load64(&x));
+        i = i + 1;
+    }
+    return n;
+}
+
+# The node `v` as an array of rows of `width` f64s, or of f64s with width = 0, into the empty buffer `out`.
+fn _dravya_json_rows(r: *DravyaJson, v, width, out: *DravyaBuf): i64 {
+    var n = _dravya_json_array(r, v, -1);
+    var size = 8 * width;
+    if (width == 0) { size = 8; }
+    if (_dravya_buf_reserve(out, n, size) != DRAVYA_ERR_NONE) { return _dravya_json_full(r); }
+    var i = 0;
+    while (i < n && r.code == DRAVYA_ERR_NONE) {
+        var at = bayan_json_v_arr_get(v, i);
+        if (width == 0) {
+            var x: f64 = _dravya_json_f64(r, at);
+            store64(out.ptr + 8 * i, load64(&x));
+        } else {
+            _dravya_json_cells(r, at, width, out.ptr + size * i);
+        }
+        i = i + 1;
+    }
+    out.len = n;
+    return n;
+}
+
+# Records of numbers ---------------------------------------------------------------------------------------------------
+# Most of the types hold nothing but f64s. Such a record is a row of f64s in memory, and its codec is its shape: for
+# each field in order its name and a NUL, "c1\0d1\0".
+
+# The most f64s such a record has: a lamina's and an orthotropic solid's 9.
+const _DRAVYA_JSON_CELLS = 9;
+
+# How many fields a shape has.
+#must_use
+fn _dravya_json_width(shape): i64 {
+    var n = 0;
+    while (load8(shape) != 0) {
+        n = n + 1;
+        shape = shape + strlen(shape) + 1;
+    }
+    return n;
+}
+
+# Appends the fields of the record at `rec`, without the braces.
+#must_use
+fn _dravya_json_put_fields(out: *DravyaBuf, rec, shape): i64 {
+    var e = DRAVYA_ERR_NONE;
+    while (load8(shape) != 0) {
+        e = e | _dravya_json_put_key(out, shape) | _dravya_json_put_f64(out, load64(rec));
+        rec = rec + 8;
+        shape = shape + strlen(shape) + 1;
+    }
+    return e;
+}
+
+# Appends the record at `rec` as an object: such a type's whole `_to_json`.
+fn _dravya_json_put_record(out: *DravyaBuf, rec, shape): i64 {
+    var before = out.len;
+    var e = _dravya_buf_cstr(out, "{") | _dravya_json_put_fields(out, rec, shape) | _dravya_buf_cstr(out, "}");
+    return _dravya_json_wrote(out, before, e);
+}
+
+# Puts the fields of the struct node `v` from number `from` on at `out`, which has room for them whatever the outcome.
+# The last `spare` of them are 0 when the document has them not.
+fn _dravya_json_fields(r: *DravyaJson, v, from, shape, spare, out): i64 {
+    var n = _dravya_json_width(shape);
+    var k = 0;
+    while (k < n) {
+        var at = _dravya_json_field(r, v, from + k, shape);
+        var x: f64 = 0.0;
+        if (at != 0 || k < n - spare) { x = _dravya_json_f64(r, at); }
+        store64(out + 8 * k, load64(&x));
+        shape = shape + strlen(shape) + 1;
+        k = k + 1;
+    }
+    return n;
+}
+
+# Reads the `n` bytes at `p` as such a record into the one at `rec`, as a `_from_json` does.
+fn _dravya_json_read_record(rec, shape, spare, p, n, err: *DravyaError): i64 {
+    var read: f64[_DRAVYA_JSON_CELLS];
+    var r: DravyaJson;
+    var v = _dravya_json_struct(&r, _dravya_json_open(&r, p, n, err), _dravya_json_width(shape));
+    var cells = _dravya_json_fields(&r, v, 0, shape, spare, &read);
+    var e = _dravya_json_close(&r);
+    if (e == DRAVYA_ERR_NONE) { memcpy(rec, &read, 8 * cells); }
+    return e;
+}

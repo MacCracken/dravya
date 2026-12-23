@@ -1,0 +1,497 @@
+# soorat.cyr — results as soorat draws them: fields of stress or strain, deformed shapes, cracks and maps of damage.
+#
+# These records own their memory: every constructor makes a new one at `out`, which it takes to hold nothing, and
+# `_drop` frees it. A constructor that fails leaves `out` as it was. A program may read a list's `ptr` and `len`; what
+# its elements are is said beside it. Fields over a grid are row by row: the value at column x of row y is number y nx +
+# x.
+
+# Records whose lists come first ---------------------------------------------------------------------------------------
+
+# Makes a record of `size` bytes, `lists` of them lists, a new one.
+fn _dravya_record_init(rec, lists, size): i64 {
+    memset(rec, 0, size);
+    var k = 0;
+    while (k < lists) {
+        dravya_buf_init(_dravya_list(rec, k), 0);
+        k = k + 1;
+    }
+    return DRAVYA_ERR_NONE;
+}
+
+# Frees the lists of a record.
+fn _dravya_record_drop(rec, lists): i64 {
+    var k = 0;
+    while (k < lists) {
+        dravya_buf_drop(_dravya_list(rec, k));
+        k = k + 1;
+    }
+    return DRAVYA_ERR_NONE;
+}
+
+# Puts the new record at `made` in `out` when `code` says it is whole, and frees it otherwise. Returns `code`, with
+# `err` told of a refused allocation.
+fn _dravya_record_give(out, made, lists, size, code, err: *DravyaError): i64 {
+    if (code == DRAVYA_ERR_NONE) {
+        memcpy(out, made, size);
+        return code;
+    }
+    _dravya_record_drop(made, lists);
+    if (code == DRAVYA_ERR_OUT_OF_MEMORY) { return _dravya_fail(err, code, "", 0.0, ""); }
+    return code;
+}
+
+# Whether two lists hold the same: of `width` f64s an element, or of bytes with width = 0.
+#must_use
+fn _dravya_list_eq(a: *DravyaBuf, b: *DravyaBuf, width): i64 {
+    if (a.len != b.len) { return 0; }
+    if (width == 0) { return a.len == 0 || memeq(a.ptr, b.ptr, a.len) == 1; }
+    return _dravya_cells_eq(a.ptr, b.ptr, width * a.len);
+}
+
+# What the constructors check ------------------------------------------------------------------------------------------
+
+# Whether `n` is nx times ny.
+#must_use
+fn _dravya_fills(n, nx, ny): i64 {
+    if (n < 0 || nx < 0 || ny < 0) { return 0; }
+    if (nx == 0 || ny == 0) { return n == 0; }
+    return n % nx == 0 && n / nx == ny;
+}
+
+#must_use
+fn _dravya_check_grid(n, nx, ny, err: *DravyaError): i64 {
+    if (_dravya_fills(n, nx, ny) == 1) { return DRAVYA_ERR_NONE; }
+    return _dravya_bad(err, "values", f64_from(n), "length must equal dimensions[0] * dimensions[1]");
+}
+
+#must_use
+fn _dravya_check_finite(name: cstring, p, n, err: *DravyaError): i64 {
+    var i = 0;
+    while (i < n) {
+        if (f64_is_finite(load64(p + 8 * i)) == 0) {
+            return _dravya_bad(err, name, load64(p + 8 * i), "all values must be finite");
+        }
+        i = i + 1;
+    }
+    return DRAVYA_ERR_NONE;
+}
+
+#must_use
+fn _dravya_check_spacing(spacing: f64, err: *DravyaError): i64 {
+    if (spacing > 0.0 && f64_is_finite(load64(&spacing)) == 1) { return DRAVYA_ERR_NONE; }
+    return _dravya_bad(err, "spacing", spacing, "must be positive and finite");
+}
+
+# The least and the greatest of the finite numbers among the `n` at p, 0 and 0 when there is none.
+fn _dravya_finite_range(p: *f64, n): (f64, f64) {
+    var low: f64 = 0.0;
+    var high: f64 = 0.0;
+    var none = 1;
+    var i = 0;
+    while (i < n) {
+        var x: f64 = p[i];
+        if (f64_is_finite(load64(&x)) == 1) {
+            if (none == 1 || x < low) { low = x; }
+            if (none == 1 || x > high) { high = x; }
+            none = 0;
+        }
+        i = i + 1;
+    }
+    return (low, high);
+}
+
+# A field of stress or strain ------------------------------------------------------------------------------------------
+
+# A scalar over a grid, to be drawn as a heat map. `values`: f64s. `field_name` ("von_mises") and `unit` ("Pa"): texts.
+struct DravyaStressFieldVisualization {
+    values: DravyaBuf; field_name: DravyaBuf; unit: DravyaBuf;
+    nx; ny; origin_x: f64; origin_y: f64; spacing: f64; min_value: f64; max_value: f64;
+}
+
+const _DRAVYA_FIELD_LISTS = 3;
+
+# From the `n` values at p over nx by ny points, `spacing` metres apart from the origin on. The least and the greatest
+# value are of the finite ones, and 0 when there is none. Nothing is checked: a number of values other than nx ny is a
+# warning only. Use dravya_stress_field_try_from_values, which refuses it. Returns DRAVYA_ERR_NONE or
+# DRAVYA_ERR_OUT_OF_MEMORY.
+#must_use
+fn dravya_stress_field_from_values(out: *DravyaStressFieldVisualization, p: *f64, n, nx, ny, origin_x: f64,
+  origin_y: f64,
+  spacing: f64, field_name: cstring, unit: cstring): i64 {
+    if (_dravya_fills(n, nx, ny) == 0) {
+        _dravya_warn("soorat: stress_field_from_values: {} values do not fill the grid", f64_from(n), 0.0);
+    }
+    var made: DravyaStressFieldVisualization;
+    _dravya_record_init(&made, _DRAVYA_FIELD_LISTS, sizeof(DravyaStressFieldVisualization));
+    var low, high = _dravya_finite_range(p, n);
+    made.nx = nx;
+    made.ny = ny;
+    made.origin_x = origin_x;
+    made.origin_y = origin_y;
+    made.spacing = spacing;
+    made.min_value = low;
+    made.max_value = high;
+    var e = _dravya_buf_append(_dravya_list(&made, 0), p, n, 8) | _dravya_buf_cstr(_dravya_list(&made, 1), field_name)
+    | _dravya_buf_cstr(_dravya_list(&made, 2), unit);
+    return _dravya_record_give(out, &made, _DRAVYA_FIELD_LISTS, sizeof(DravyaStressFieldVisualization), e, 0);
+}
+
+# The same with its input checked: as many values as the grid has points, each finite, and a finite spacing above 0.
+#must_use
+fn dravya_stress_field_try_from_values(out: *DravyaStressFieldVisualization, p: *f64, n, nx, ny, origin_x: f64,
+  origin_y: f64, spacing: f64, field_name: cstring, unit: cstring,
+  err: *DravyaError): i64 {
+    var e = _dravya_check_grid(n, nx, ny, err);
+    if (e == DRAVYA_ERR_NONE) { e = _dravya_check_finite("values", p, n, err); }
+    if (e == DRAVYA_ERR_NONE) { e = _dravya_check_spacing(spacing, err); }
+    if (e != DRAVYA_ERR_NONE) { return e; }
+    e = dravya_stress_field_from_values(out, p, n, nx, ny, origin_x, origin_y, spacing, field_name, unit);
+    if (e != DRAVYA_ERR_NONE) { return _dravya_fail(err, e, "", 0.0, ""); }
+    return e;
+}
+
+fn dravya_stress_field_drop(s: *DravyaStressFieldVisualization): i64 {
+    return _dravya_record_drop(s, _DRAVYA_FIELD_LISTS);
+}
+
+#must_use
+fn dravya_stress_field_eq(a: *DravyaStressFieldVisualization, b: *DravyaStressFieldVisualization): i64 {
+    var k = 0;
+    while (k < _DRAVYA_FIELD_LISTS) {
+        if (_dravya_list_eq(_dravya_list(a, k), _dravya_list(b, k), k == 0) == 0) { return 0; }
+        k = k + 1;
+    }
+    var p = a;
+    var q = b;
+    var at = offsetof(DravyaStressFieldVisualization, origin_x);
+    return a.nx == b.nx && a.ny == b.ny && _dravya_cells_eq(p + at, q + at, 5);
+}
+
+# Appends `"name":[nx,ny]`.
+#must_use
+fn _dravya_json_put_grid(out: *DravyaBuf, nx, ny): i64 {
+    return _dravya_json_put_key(out, "dimensions") | _dravya_buf_cstr(out, "[") | _dravya_json_put_count(out, nx)
+    | _dravya_buf_cstr(out, ",") | _dravya_json_put_count(out, ny) | _dravya_buf_cstr(out, "]");
+}
+
+# Appends `"name":` and the text in the list `s`.
+#must_use
+fn _dravya_json_put_text(out: *DravyaBuf, name: cstring, s: *DravyaBuf): i64 {
+    return _dravya_json_put_key(out, name) | _dravya_json_put_str(out, s.ptr, s.len);
+}
+
+# Reads the node `v` as [nx, ny].
+fn _dravya_json_grid(r: *DravyaJson, v): (i64, i64) {
+    if (_dravya_json_array(r, v, 2) != 2) { return (0, 0); }
+    var nx = _dravya_json_count(r, bayan_json_v_arr_get(v, 0));
+    return (nx, _dravya_json_count(r, bayan_json_v_arr_get(v, 1)));
+}
+
+# Reads the node `v` as a text into the empty list `out`.
+fn _dravya_json_text(r: *DravyaJson, v, out: *DravyaBuf): i64 {
+    var s = _dravya_json_str(r, v);
+    if (s == 0) { return 0; }
+    if (_dravya_buf_append(out, str_data(s), str_len(s), 1) != DRAVYA_ERR_NONE) { return _dravya_json_full(r); }
+    return 0;
+}
+
+#must_use
+fn dravya_stress_field_to_json(s: *DravyaStressFieldVisualization, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var origin: f64[2];
+    origin[0] = s.origin_x;
+    origin[1] = s.origin_y;
+    var e = _dravya_buf_cstr(out, "{") | _dravya_json_put_key(out, "values")
+    | _dravya_json_put_cells(out, s.values.ptr, s.values.len) | _dravya_json_put_grid(out, s.nx, s.ny)
+    | _dravya_json_put_key(out, "origin") | _dravya_json_put_cells(out, &origin, 2)
+    | _dravya_json_put_key(out, "spacing") | _dravya_json_put_f64(out, s.spacing)
+    | _dravya_json_put_text(out, "field_name", _dravya_list(s, 1)) | _dravya_json_put_key(out, "min_value")
+    | _dravya_json_put_f64(out, s.min_value) | _dravya_json_put_key(out, "max_value")
+    | _dravya_json_put_f64(out, s.max_value) | _dravya_json_put_text(out, "unit", _dravya_list(s, 2))
+    | _dravya_buf_cstr(out, "}");
+    return _dravya_json_wrote(out, before, e);
+}
+
+# Reads one as it was written; its parts are not checked against each other.
+#must_use
+fn dravya_stress_field_from_json(s: *DravyaStressFieldVisualization, p, n, err: *DravyaError): i64 {
+    var made: DravyaStressFieldVisualization;
+    _dravya_record_init(&made, _DRAVYA_FIELD_LISTS, sizeof(DravyaStressFieldVisualization));
+    var r: DravyaJson;
+    var origin: f64[2];
+    var v = _dravya_json_struct(&r, _dravya_json_open(&r, p, n, err), 8);
+    _dravya_json_rows(&r, _dravya_json_field(&r, v, 0, "values"), 0, _dravya_list(&made, 0));
+    var nx, ny = _dravya_json_grid(&r, _dravya_json_field(&r, v, 1, "dimensions"));
+    _dravya_json_cells(&r, _dravya_json_field(&r, v, 2, "origin"), 2, &origin);
+    made.nx = nx;
+    made.ny = ny;
+    made.origin_x = origin[0];
+    made.origin_y = origin[1];
+    made.spacing = _dravya_json_f64(&r, _dravya_json_field(&r, v, 3, "spacing"));
+    _dravya_json_text(&r, _dravya_json_field(&r, v, 4, "field_name"), _dravya_list(&made, 1));
+    made.min_value = _dravya_json_f64(&r, _dravya_json_field(&r, v, 5, "min_value"));
+    made.max_value = _dravya_json_f64(&r, _dravya_json_field(&r, v, 6, "max_value"));
+    _dravya_json_text(&r, _dravya_json_field(&r, v, 7, "unit"), _dravya_list(&made, 2));
+    var e = _dravya_json_close(&r);
+    return _dravya_record_give(s, &made, _DRAVYA_FIELD_LISTS, sizeof(DravyaStressFieldVisualization), e, err);
+}
+
+# A deformed shape -----------------------------------------------------------------------------------------------------
+
+# Nodes and how far each moved. `positions` and `displacements`: three f64s a node, in metres. `magnitudes`: the length
+# of each displacement. `display_scale`: what displacements are multiplied by to be seen.
+struct DravyaDeformationVisualization {
+    positions: DravyaBuf; displacements: DravyaBuf; magnitudes: DravyaBuf;
+    max_displacement: f64; display_scale: f64;
+}
+
+const _DRAVYA_SHAPE_LISTS = 3;
+
+# The length of the three f64s at p.
+#must_use
+fn _dravya_length(p: *f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var s = _drx_add(&w, _drx_add(&w, _drx_ff(&w, p[0], p[0]), _drx_ff(&w, p[1], p[1])), _drx_ff(&w, p[2], p[2]));
+    return _drx_root(&w, s, _drx_i(&w, 1));
+}
+
+# From `n` positions and `m` displacements. The greatest displacement is of the finite ones. Nothing is checked: n and m
+# that differ are a warning only. Use dravya_deformation_try_new, which refuses them. Returns DRAVYA_ERR_NONE or
+# DRAVYA_ERR_OUT_OF_MEMORY.
+#must_use
+fn dravya_deformation_new(out: *DravyaDeformationVisualization, positions: *f64, n, displacements: *f64, m,
+  display_scale: f64): i64 {
+    if (n != m) {
+        _dravya_warn("soorat: deformation_new: {} positions and {} displacements", f64_from(n), f64_from(m));
+    }
+    var made: DravyaDeformationVisualization;
+    _dravya_record_init(&made, _DRAVYA_SHAPE_LISTS, sizeof(DravyaDeformationVisualization));
+    var e = _dravya_buf_append(_dravya_list(&made, 0), positions, n, 24)
+    | _dravya_buf_append(_dravya_list(&made, 1), displacements, m, 24) | _dravya_buf_reserve(_dravya_list(&made, 2),
+      m, 8);
+    var i = 0;
+    while (i < m && e == DRAVYA_ERR_NONE) {
+        var x: f64 = _dravya_length(made.displacements.ptr + 24 * i);
+        e = _dravya_buf_append(_dravya_list(&made, 2), &x, 1, 8);
+        i = i + 1;
+    }
+    if (e == DRAVYA_ERR_NONE) {
+        var low, high = _dravya_finite_range(made.magnitudes.ptr, m);
+        made.max_displacement = high;
+        made.display_scale = display_scale;
+    }
+    return _dravya_record_give(out, &made, _DRAVYA_SHAPE_LISTS, sizeof(DravyaDeformationVisualization), e, 0);
+}
+
+# The same with its input checked: a displacement for each position, every coordinate finite, and a finite scale.
+#must_use
+fn dravya_deformation_try_new(out: *DravyaDeformationVisualization, positions: *f64, n, displacements: *f64, m,
+  display_scale: f64, err: *DravyaError): i64 {
+    if (n != m) { return _dravya_bad(err, "displacements", f64_from(m), "must have one displacement per position"); }
+    var e = _dravya_check_finite("positions", positions, 3 * n, err);
+    if (e == DRAVYA_ERR_NONE) { e = _dravya_check_finite("displacements", displacements, 3 * m, err); }
+    if (e != DRAVYA_ERR_NONE) { return e; }
+    if (f64_is_finite(load64(&display_scale)) == 0) {
+        return _dravya_bad(err, "display_scale", display_scale, "must be finite");
+    }
+    e = dravya_deformation_new(out, positions, n, displacements, m, display_scale);
+    if (e != DRAVYA_ERR_NONE) { return _dravya_fail(err, e, "", 0.0, ""); }
+    return e;
+}
+
+fn dravya_deformation_drop(s: *DravyaDeformationVisualization): i64 {
+    return _dravya_record_drop(s, _DRAVYA_SHAPE_LISTS);
+}
+
+# Where node `i` is drawn, position + scale * displacement, into three f64s. Returns 1, or 0 with `out` as it was when
+# there is no such node.
+#must_use
+fn dravya_deformation_deformed_position(s: *DravyaDeformationVisualization, i, out: *f64): i64 {
+    if (i < 0 || i >= s.positions.len || i >= s.displacements.len) { return 0; }
+    var x: *f64 = _dravya_buf_cells(_dravya_list(s, 0));
+    var d: *f64 = _dravya_buf_cells(_dravya_list(s, 1));
+    var w: i64[_DRX_SPACE];
+    var k = 0;
+    while (k < 3) {
+        _drx_open(&w, _DRX_SPACE);
+        out[k] = _drx_out(_drx_add(&w, _drx_f(&w, x[3 * i + k]), _drx_ff(&w, d[3 * i + k], s.display_scale)));
+        k = k + 1;
+    }
+    return 1;
+}
+
+#must_use
+fn dravya_deformation_eq(a: *DravyaDeformationVisualization, b: *DravyaDeformationVisualization): i64 {
+    if (_dravya_list_eq(_dravya_list(a, 0), _dravya_list(b, 0), 3) == 0) { return 0; }
+    if (_dravya_list_eq(_dravya_list(a, 1), _dravya_list(b, 1), 3) == 0) { return 0; }
+    if (_dravya_list_eq(_dravya_list(a, 2), _dravya_list(b, 2), 1) == 0) { return 0; }
+    return a.max_displacement == b.max_displacement && a.display_scale == b.display_scale;
+}
+
+#must_use
+fn dravya_deformation_to_json(s: *DravyaDeformationVisualization, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = _dravya_buf_cstr(out, "{") | _dravya_json_put_key(out, "positions")
+    | _dravya_json_put_rows(out, s.positions.ptr, s.positions.len, 3) | _dravya_json_put_key(out, "displacements")
+    | _dravya_json_put_rows(out, s.displacements.ptr, s.displacements.len, 3) | _dravya_json_put_key(out, "magnitudes")
+    | _dravya_json_put_cells(out, s.magnitudes.ptr, s.magnitudes.len) | _dravya_json_put_key(out, "max_displacement")
+    | _dravya_json_put_f64(out, s.max_displacement) | _dravya_json_put_key(out, "display_scale")
+    | _dravya_json_put_f64(out, s.display_scale) | _dravya_buf_cstr(out, "}");
+    return _dravya_json_wrote(out, before, e);
+}
+
+#must_use
+fn dravya_deformation_from_json(s: *DravyaDeformationVisualization, p, n, err: *DravyaError): i64 {
+    var made: DravyaDeformationVisualization;
+    _dravya_record_init(&made, _DRAVYA_SHAPE_LISTS, sizeof(DravyaDeformationVisualization));
+    var r: DravyaJson;
+    var v = _dravya_json_struct(&r, _dravya_json_open(&r, p, n, err), 5);
+    _dravya_json_rows(&r, _dravya_json_field(&r, v, 0, "positions"), 3, _dravya_list(&made, 0));
+    _dravya_json_rows(&r, _dravya_json_field(&r, v, 1, "displacements"), 3, _dravya_list(&made, 1));
+    _dravya_json_rows(&r, _dravya_json_field(&r, v, 2, "magnitudes"), 0, _dravya_list(&made, 2));
+    made.max_displacement = _dravya_json_f64(&r, _dravya_json_field(&r, v, 3, "max_displacement"));
+    made.display_scale = _dravya_json_f64(&r, _dravya_json_field(&r, v, 4, "display_scale"));
+    var e = _dravya_json_close(&r);
+    return _dravya_record_give(s, &made, _DRAVYA_SHAPE_LISTS, sizeof(DravyaDeformationVisualization), e, err);
+}
+
+# A crack --------------------------------------------------------------------------------------------------------------
+
+# Where a crack's tip has been. `crack_path`: two f64s a point, x and y. `stress_intensity`: K at each point. `k_ic`:
+# the toughness, for reference. `crack_length` in metres.
+struct DravyaFractureVisualization { crack_path: DravyaBuf; stress_intensity: DravyaBuf; k_ic: f64; crack_length: f64; }
+
+const _DRAVYA_CRACK_LISTS = 2;
+
+# From `n` points of the path and `m` stress intensities. Returns DRAVYA_ERR_NONE or DRAVYA_ERR_OUT_OF_MEMORY.
+#must_use
+fn dravya_fracture_path_new(out: *DravyaFractureVisualization, path: *f64, n, intensity: *f64, m, k_ic: f64,
+  crack_length: f64): i64 {
+    var made: DravyaFractureVisualization;
+    _dravya_record_init(&made, _DRAVYA_CRACK_LISTS, sizeof(DravyaFractureVisualization));
+    made.k_ic = k_ic;
+    made.crack_length = crack_length;
+    var e = _dravya_buf_append(_dravya_list(&made, 0), path, n, 16) | _dravya_buf_append(_dravya_list(&made, 1),
+      intensity, m, 8);
+    return _dravya_record_give(out, &made, _DRAVYA_CRACK_LISTS, sizeof(DravyaFractureVisualization), e, 0);
+}
+
+fn dravya_fracture_path_drop(s: *DravyaFractureVisualization): i64 {
+    return _dravya_record_drop(s, _DRAVYA_CRACK_LISTS);
+}
+
+#must_use
+fn dravya_fracture_path_eq(a: *DravyaFractureVisualization, b: *DravyaFractureVisualization): i64 {
+    if (_dravya_list_eq(_dravya_list(a, 0), _dravya_list(b, 0), 2) == 0) { return 0; }
+    if (_dravya_list_eq(_dravya_list(a, 1), _dravya_list(b, 1), 1) == 0) { return 0; }
+    return a.k_ic == b.k_ic && a.crack_length == b.crack_length;
+}
+
+#must_use
+fn dravya_fracture_path_to_json(s: *DravyaFractureVisualization, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = _dravya_buf_cstr(out, "{") | _dravya_json_put_key(out, "crack_path")
+    | _dravya_json_put_rows(out, s.crack_path.ptr, s.crack_path.len, 2) | _dravya_json_put_key(out, "stress_intensity")
+    | _dravya_json_put_cells(out, s.stress_intensity.ptr, s.stress_intensity.len) | _dravya_json_put_key(out, "k_ic")
+    | _dravya_json_put_f64(out, s.k_ic) | _dravya_json_put_key(out, "crack_length")
+    | _dravya_json_put_f64(out, s.crack_length) | _dravya_buf_cstr(out, "}");
+    return _dravya_json_wrote(out, before, e);
+}
+
+#must_use
+fn dravya_fracture_path_from_json(s: *DravyaFractureVisualization, p, n, err: *DravyaError): i64 {
+    var made: DravyaFractureVisualization;
+    _dravya_record_init(&made, _DRAVYA_CRACK_LISTS, sizeof(DravyaFractureVisualization));
+    var r: DravyaJson;
+    var v = _dravya_json_struct(&r, _dravya_json_open(&r, p, n, err), 4);
+    _dravya_json_rows(&r, _dravya_json_field(&r, v, 0, "crack_path"), 2, _dravya_list(&made, 0));
+    _dravya_json_rows(&r, _dravya_json_field(&r, v, 1, "stress_intensity"), 0, _dravya_list(&made, 1));
+    made.k_ic = _dravya_json_f64(&r, _dravya_json_field(&r, v, 2, "k_ic"));
+    made.crack_length = _dravya_json_f64(&r, _dravya_json_field(&r, v, 3, "crack_length"));
+    var e = _dravya_json_close(&r);
+    return _dravya_record_give(s, &made, _DRAVYA_CRACK_LISTS, sizeof(DravyaFractureVisualization), e, err);
+}
+
+# A map of damage ------------------------------------------------------------------------------------------------------
+
+# Fatigue damage over a grid, 0 for none and 1 for failure. `damage`: f64s. `cycles`: how many were applied, 64 bits of
+# magnitude.
+struct DravyaFatigueDamageMap { damage: DravyaBuf; nx; ny; spacing: f64; cycles; max_damage: f64; }
+
+# From the `n` values at p over nx by ny points, `spacing` metres apart. The greatest damage is of the finite ones, and
+# at least 0. Nothing is checked: a number of values other than nx ny is a warning only. Use
+# dravya_damage_map_try_from_values, which refuses it. Returns DRAVYA_ERR_NONE or DRAVYA_ERR_OUT_OF_MEMORY.
+#must_use
+fn dravya_damage_map_from_values(out: *DravyaFatigueDamageMap, p: *f64, n, nx, ny, spacing: f64, cycles): i64 {
+    if (_dravya_fills(n, nx, ny) == 0) {
+        _dravya_warn("soorat: damage_map_from_values: {} values do not fill the grid", f64_from(n), 0.0);
+    }
+    var made: DravyaFatigueDamageMap;
+    _dravya_record_init(&made, 1, sizeof(DravyaFatigueDamageMap));
+    var low, high = _dravya_finite_range(p, n);
+    if (high > 0.0) { made.max_damage = high; }
+    made.nx = nx;
+    made.ny = ny;
+    made.spacing = spacing;
+    made.cycles = cycles;
+    var e = _dravya_buf_append(_dravya_list(&made, 0), p, n, 8);
+    return _dravya_record_give(out, &made, 1, sizeof(DravyaFatigueDamageMap), e, 0);
+}
+
+# The same with its input checked: as many values as the grid has points, each finite and none below 0, and a finite
+# spacing above 0.
+#must_use
+fn dravya_damage_map_try_from_values(out: *DravyaFatigueDamageMap, p: *f64, n, nx, ny, spacing: f64, cycles,
+  err: *DravyaError): i64 {
+    var e = _dravya_check_grid(n, nx, ny, err);
+    if (e == DRAVYA_ERR_NONE) { e = _dravya_check_finite("damage", p, n, err); }
+    if (e != DRAVYA_ERR_NONE) { return e; }
+    var i = 0;
+    while (i < n) {
+        if (p[i] < 0.0) { return _dravya_bad(err, "damage", p[i], "damage must be non-negative"); }
+        i = i + 1;
+    }
+    e = _dravya_check_spacing(spacing, err);
+    if (e != DRAVYA_ERR_NONE) { return e; }
+    e = dravya_damage_map_from_values(out, p, n, nx, ny, spacing, cycles);
+    if (e != DRAVYA_ERR_NONE) { return _dravya_fail(err, e, "", 0.0, ""); }
+    return e;
+}
+
+fn dravya_damage_map_drop(s: *DravyaFatigueDamageMap): i64 { return _dravya_record_drop(s, 1); }
+
+#must_use
+fn dravya_damage_map_eq(a: *DravyaFatigueDamageMap, b: *DravyaFatigueDamageMap): i64 {
+    if (_dravya_list_eq(_dravya_list(a, 0), _dravya_list(b, 0), 1) == 0) { return 0; }
+    if (a.nx != b.nx || a.ny != b.ny || a.cycles != b.cycles) { return 0; }
+    return a.spacing == b.spacing && a.max_damage == b.max_damage;
+}
+
+#must_use
+fn dravya_damage_map_to_json(s: *DravyaFatigueDamageMap, out: *DravyaBuf): i64 {
+    var before = out.len;
+    var e = _dravya_buf_cstr(out, "{") | _dravya_json_put_key(out, "damage")
+    | _dravya_json_put_cells(out, s.damage.ptr, s.damage.len) | _dravya_json_put_grid(out, s.nx, s.ny)
+    | _dravya_json_put_key(out, "spacing") | _dravya_json_put_f64(out, s.spacing) | _dravya_json_put_key(out, "cycles")
+    | _dravya_json_put_count(out, s.cycles) | _dravya_json_put_key(out, "max_damage")
+    | _dravya_json_put_f64(out, s.max_damage) | _dravya_buf_cstr(out, "}");
+    return _dravya_json_wrote(out, before, e);
+}
+
+#must_use
+fn dravya_damage_map_from_json(s: *DravyaFatigueDamageMap, p, n, err: *DravyaError): i64 {
+    var made: DravyaFatigueDamageMap;
+    _dravya_record_init(&made, 1, sizeof(DravyaFatigueDamageMap));
+    var r: DravyaJson;
+    var v = _dravya_json_struct(&r, _dravya_json_open(&r, p, n, err), 5);
+    _dravya_json_rows(&r, _dravya_json_field(&r, v, 0, "damage"), 0, _dravya_list(&made, 0));
+    var nx, ny = _dravya_json_grid(&r, _dravya_json_field(&r, v, 1, "dimensions"));
+    made.nx = nx;
+    made.ny = ny;
+    made.spacing = _dravya_json_f64(&r, _dravya_json_field(&r, v, 2, "spacing"));
+    made.cycles = _dravya_json_count(&r, _dravya_json_field(&r, v, 3, "cycles"));
+    made.max_damage = _dravya_json_f64(&r, _dravya_json_field(&r, v, 4, "max_damage"));
+    var e = _dravya_json_close(&r);
+    return _dravya_record_give(s, &made, 1, sizeof(DravyaFatigueDamageMap), e, err);
+}

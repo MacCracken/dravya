@@ -1,0 +1,144 @@
+# beam.cyr — beams and shafts: deflection, stress, buckling and the constants of a section.
+#
+# Any consistent set of units will do. A formula whose divisor is exactly 0 returns 0.0 and warns; a small section, a
+# wire or a thin strip, is computed like any other.
+
+# c * load * length^k / (n E I).
+fn _dravya_deflection(c, load: f64, length: f64, k, n, e: f64, i: f64, what: cstring): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var top = _drx_muli(&w, _drx_mulf(&w, _drx_powi(&w, length, k), load), c);
+    return _dravya_ratio(&w, top, _drx_muli(&w, _drx_ff(&w, e, i), n), what);
+}
+
+# Deflection of a cantilever's free end under a point load there: F L^3 / (3 E I).
+#must_use
+fn dravya_cantilever_deflection(force: f64, length: f64, e: f64, i: f64): f64 {
+    return _dravya_deflection(1, force, length, 3, 3, e, i, "beam: cantilever_deflection: E I = 0, returning 0.0");
+}
+
+# Deflection of a cantilever's free end under a uniform load: w L^4 / (8 E I).
+#must_use
+fn dravya_cantilever_deflection_udl(load: f64, length: f64, e: f64, i: f64): f64 {
+    return _dravya_deflection(1, load, length, 4, 8, e, i, "beam: cantilever_deflection_udl: E I = 0, returning 0.0");
+}
+
+# Midspan deflection of a simply supported beam under a point load there: F L^3 / (48 E I).
+#must_use
+fn dravya_simply_supported_deflection(force: f64, length: f64, e: f64, i: f64): f64 {
+    return _dravya_deflection(1, force, length, 3, 48, e, i,
+      "beam: simply_supported_deflection: E I = 0, returning 0.0");
+}
+
+# Midspan deflection of a simply supported beam under a uniform load: 5 w L^4 / (384 E I).
+#must_use
+fn dravya_simply_supported_deflection_udl(load: f64, length: f64, e: f64, i: f64): f64 {
+    return _dravya_deflection(5, load, length, 4, 384, e, i,
+      "beam: simply_supported_deflection_udl: E I = 0, returning 0.0");
+}
+
+# Midspan deflection of a beam fixed at both ends under a point load there: F L^3 / (192 E I).
+#must_use
+fn dravya_fixed_fixed_deflection(force: f64, length: f64, e: f64, i: f64): f64 {
+    return _dravya_deflection(1, force, length, 3, 192, e, i, "beam: fixed_fixed_deflection: E I = 0, returning 0.0");
+}
+
+# a b / (c d).
+fn _dravya_ab_cd(a: f64, b: f64, c: f64, d: f64, what: cstring): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _dravya_ratio(&w, _drx_ff(&w, a, b), _drx_ff(&w, c, d), what);
+}
+
+# Bending stress: M y / I.
+#must_use
+fn dravya_bending_stress(moment: f64, distance: f64, i: f64): f64 {
+    return _dravya_ab_cd(moment, distance, i, 1.0, "beam: bending_stress: zero moment of inertia, returning 0.0");
+}
+
+# Transverse shear stress: V Q / (I b), with Q the first moment of the area above the point and b the width there.
+#must_use
+fn dravya_shear_stress_beam(shear_force: f64, first_moment: f64, i: f64, width: f64): f64 {
+    return _dravya_ab_cd(shear_force, first_moment, i, width, "beam: shear_stress_beam: I b = 0, returning 0.0");
+}
+
+# Shear stress in a round shaft under torsion: T r / J.
+#must_use
+fn dravya_torsional_stress(torque: f64, radius: f64, polar_moment: f64): f64 {
+    return _dravya_ab_cd(torque, radius, polar_moment, 1.0, "beam: torsional_stress: zero polar moment, returning 0.0");
+}
+
+# Angle of twist, in radians: T L / (G J).
+#must_use
+fn dravya_angle_of_twist(torque: f64, length: f64, g: f64, polar_moment: f64): f64 {
+    return _dravya_ab_cd(torque, length, g, polar_moment, "beam: angle_of_twist: G J = 0, returning 0.0");
+}
+
+# Euler's buckling load: pi^2 E I / L_eff^2. The effective length is L with both ends pinned, 2 L with one end free and
+# the other fixed, 0.7 L (0.6992 L) with one pinned and one fixed, and L / 2 with both fixed.
+#must_use
+fn dravya_euler_buckling_load(e: f64, i: f64, effective_length: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var n = _drx_mul(&w, _drx_sqr(&w, _drx_pi(&w)), _drx_ff(&w, e, i));
+    return _dravya_ratio(&w, n, _drx_powi(&w, effective_length, 2),
+      "beam: euler_buckling_load: zero length, returning 0.0");
+}
+
+# (b h^k - bi hi^k) / n.
+fn _dravya_section(b: f64, h: f64, bi: f64, hi: f64, k, n): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var a = _drx_mulf(&w, _drx_powi(&w, h, k), b);
+    return _drx_quot(&w, _drx_sub(&w, a, _drx_mulf(&w, _drx_powi(&w, hi, k), bi)), _drx_i(&w, n));
+}
+
+# pi (r^k - ri^k) / 2^s.
+fn _dravya_round_section(r: f64, ri: f64, k, s): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var a = _drx_sub(&w, _drx_powi(&w, r, k), _drx_powi(&w, ri, k));
+    return _drx_out(_drx_scale(&w, _drx_mul(&w, _drx_pi(&w), a), -s));
+}
+
+# Moment of inertia of a rectangle: b h^3 / 12.
+#must_use
+fn dravya_moment_of_inertia_rect(width: f64, height: f64): f64 {
+    return _dravya_section(width, height, 0.0, 0.0, 3, 12);
+}
+
+# Moment of inertia of a circle: pi r^4 / 4.
+#must_use
+fn dravya_moment_of_inertia_circle(radius: f64): f64 { return _dravya_round_section(radius, 0.0, 4, 2); }
+
+# Moment of inertia of a ring: pi (R^4 - r^4) / 4.
+#must_use
+fn dravya_moment_of_inertia_hollow_circle(outer_radius: f64, inner_radius: f64): f64 {
+    return _dravya_round_section(outer_radius, inner_radius, 4, 2);
+}
+
+# Moment of inertia of a rectangular tube: (B H^3 - b h^3) / 12.
+#must_use
+fn dravya_moment_of_inertia_hollow_rect(outer_width: f64, outer_height: f64, inner_width: f64, inner_height: f64): f64 {
+    return _dravya_section(outer_width, outer_height, inner_width, inner_height, 3, 12);
+}
+
+# Polar moment of inertia of a circle, for torsion: pi r^4 / 2.
+#must_use
+fn dravya_polar_moment_circle(radius: f64): f64 { return _dravya_round_section(radius, 0.0, 4, 1); }
+
+# Polar moment of inertia of a ring: pi (R^4 - r^4) / 2.
+#must_use
+fn dravya_polar_moment_hollow_circle(outer_radius: f64, inner_radius: f64): f64 {
+    return _dravya_round_section(outer_radius, inner_radius, 4, 1);
+}
+
+# Section modulus of a rectangle: b h^2 / 6.
+#must_use
+fn dravya_section_modulus_rect(width: f64, height: f64): f64 {
+    return _dravya_section(width, height, 0.0, 0.0, 2, 6);
+}
+
+# Section modulus of a circle: pi r^3 / 4.
+#must_use
+fn dravya_section_modulus_circle(radius: f64): f64 { return _dravya_round_section(radius, 0.0, 3, 2); }

@@ -1,0 +1,151 @@
+# thermal.tcyr — the bridge to ushma as a program has it: dravya, hisab and ushma, then the bridge. The proved values,
+# and runs of ushma's grids and networks.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+include "lib/hisab.cyr"
+include "lib/ushma.cyr"
+include "src/thermal.cyr"
+include "tests/say.cyr"
+include "tests/truth_core.cyr"
+include "tests/truth_thermal.cyr"
+
+# A steel plate 50 mm thick at 300 K whose faces are put at `hot` and `cold`.
+fn plate(g: *UsGrid1D, hot: f64, cold: f64): i64 {
+    var left: UsBoundaryCondition;
+    var right: UsBoundaryCondition;
+    us_boundary_fixed(&left, hot);
+    us_boundary_fixed(&right, cold);
+    var t, v = us_grid1d_new(g, 11, 0.05, 0.0000125, 300.0, &left, &right);
+    assert_eq(is_ok(t), 1, "a grid");
+    return 0;
+}
+
+fn runs(): i64 {
+    test_group("a run");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var g: UsGrid1D;
+    plate(&g, 600.0, 300.0);
+    var h: DravyaBuf;
+    dravya_buf_init(&h, 0);
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.1, 25, 10, &h), DRAVYA_ERR_NONE, "25 steps");
+    assert_eq(h.len, 3, "after 10, 20 and the last");
+    var k = 0;
+    var s: *DravyaThermalStep = dravya_thermal_step(&h, 0);
+    same(s.time, 1.0, "10 steps of 0.1 s are 1 s, which ten additions do not give");
+    s = dravya_thermal_step(&h, 2);
+    same(s.time, 2.5, "the last");
+    assert_eq(s.temperatures.len, 11, "every node");
+    assert_eq(s.any_yielded, 1, "the hot face yields");
+    assert_eq(s.first_yield_node, 0, "it is the first node");
+    # -E alpha dT / (1 - nu) at the hot face, of the binary64s nearest to 1.2e-5 and 0.3.
+    same(cell(s.signed_stress.ptr, 0), -1028571428.5714285, "2e11 * 1.2e-5 * 300 / 0.7");
+    same(cell(s.von_mises.ptr, 0), 1028571428.5714285, "von Mises' is its size");
+    same(cell(s.temperatures.ptr, 10), 300.0, "the cold face");
+    same(cell(s.von_mises.ptr, 10), 0.0, "has none");
+    same(dravya_peak_thermal_stress(&h), 1028571428.5714285, "the peak");
+    var at: f64[1];
+    assert_eq(dravya_time_to_yield(&h, &at), 1, "it yields");
+    same(at[0], 1.0, "by the first record");
+    var node: DravyaBuf;
+    dravya_buf_init(&node, 0);
+    assert_eq(dravya_node_stress_history(&h, 5, &node), DRAVYA_ERR_NONE, "the middle");
+    assert_eq(node.len, 3, "once a record");
+    assert_eq(cell(node.ptr, 0) < cell(node.ptr, 2), 1, "it warms up");
+    node.len = 0;
+    assert_eq(dravya_node_stress_history(&h, 11, &node), DRAVYA_ERR_NONE, "a node it has not");
+    assert_eq(node.len, 0, "has no history");
+    dravya_thermal_history_drop(&h);
+    assert_eq(h.len, 0, "dropped");
+    same(dravya_peak_thermal_stress(&h), 0.0, "no history, no stress");
+    assert_eq(dravya_time_to_yield(&h, &at), 0, "nor yield");
+    # A step that cannot be taken.
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.0, 5, 1, &h), DRAVYA_ERR_NONE, "dt = 0");
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g, 300.0, F64_NAN, 5, 1, &h), DRAVYA_ERR_NONE, "dt = NaN");
+    assert_eq(h.len, 0, "nothing recorded");
+    var none: Empty;
+    empty_allocator(&none);
+    var full: DravyaBuf;
+    dravya_buf_init(&full, &none);
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.1, 5, 1, &full), DRAVYA_ERR_OUT_OF_MEMORY,
+      "no memory");
+    assert_eq(full.len, 0, "nothing recorded");
+    # One that ushma refuses ends the run.
+    g.alpha = F64_NAN;
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.1, 5, 1, &h), DRAVYA_ERR_NONE,
+      "a grid that is not one");
+    assert_eq(h.len, 0, "nothing recorded");
+    return 0;
+}
+
+fn bridges(): i64 {
+    test_group("ushma's records");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var u: UsMaterial;
+    dravya_to_thermal_material(&m, 50.0, 500.0, &u);
+    same(u.density, 7850.0, "density");
+    same(us_material_diffusivity(&u), 50.0 / (7850.0 * 500.0), "diffusivity");
+
+    var g: UsGrid2D;
+    var t, v = us_grid2d_new(&g, 4, 3, 1.0, 1.0, 300.0);
+    assert_eq(is_ok(t), 1, "4 x 3");
+    us_grid2d_set_node(&g, 2, 1, 400.0);
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    assert_eq(dravya_stress_from_thermal_grid_2d(&m, &g, 300.0, &b), DRAVYA_ERR_NONE, "a sheet");
+    assert_eq(b.len, 12, "every node");
+    same(cell(b.ptr, 0), 0.0, "cold");
+    same(cell(b.ptr, 6 * 6), -600000000.0, "node (2, 1): 2e11 * 1.2e-5 * 100 / 0.4");
+    b.len = 0;
+
+    # Two equal resistances between 400 K and 300 K: 350 K half way.
+    var net: UsNetwork;
+    var err: DravyaError;
+    var t1, v1 = us_network_new(&net, 3);
+    var t2, v2 = us_network_add_resistance(&net, 0, 1, 2.0);
+    var t3, v3 = us_network_add_resistance(&net, 1, 2, 2.0);
+    assert_eq(is_ok(t1) + is_ok(t2) + is_ok(t3), 3, "a network");
+    assert_eq(dravya_stress_from_thermal_network(&m, &net, 300.0, &b, &err), DRAVYA_ERR_INVALID_MATERIAL,
+      "nothing fixed");
+    tells(&err, "invalid material: thermal network solve failed");
+    assert_eq(b.len, 0, "nothing written");
+    var t4, v4 = us_network_set_fixed_temperature(&net, 0, 400.0);
+    var t5, v5 = us_network_set_fixed_temperature(&net, 2, 300.0);
+    assert_eq(is_ok(t4) + is_ok(t5), 2, "its ends fixed");
+    assert_eq(dravya_stress_from_thermal_network(&m, &net, 300.0, &b, &err), DRAVYA_ERR_NONE, "solved");
+    assert_eq(b.len, 3, "every node");
+    same(cell(b.ptr, 6), -300000000.0, "half the change, half the stress");
+    dravya_buf_drop(&b);
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    test_group("the proved values");
+    assert_gt(truth_file("tests/golden/thermal.txt", &thermal_find), 1000, "rows");
+    runs();
+    bridges();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

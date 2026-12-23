@@ -1,0 +1,98 @@
+# strain.cyr — the symmetric strain tensor, and engineering and true strain.
+
+# A symmetric strain tensor: three normal strains, and three engineering shear strains, gamma = 2 epsilon_ij.
+struct DravyaStrain { xx: f64; yy: f64; zz: f64; xy: f64; yz: f64; xz: f64; }
+
+# Sets the six components.
+fn dravya_strain_new(s: *DravyaStrain, xx: f64, yy: f64, zz: f64, xy: f64, yz: f64, xz: f64): i64 {
+    return _dravya_six_new(s, xx, yy, zz, xy, yz, xz);
+}
+
+# No strain.
+fn dravya_strain_zero(s: *DravyaStrain): i64 { return _dravya_six_new(s, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }
+
+# out = a + b, a - b and a * factor, component by component. `out` may be an operand.
+fn dravya_strain_add(a: *DravyaStrain, b: *DravyaStrain, out: *DravyaStrain): i64 { return _dravya_six_add(a, b, out); }
+fn dravya_strain_sub(a: *DravyaStrain, b: *DravyaStrain, out: *DravyaStrain): i64 { return _dravya_six_sub(a, b, out); }
+fn dravya_strain_scale(a: *DravyaStrain, factor: f64, out: *DravyaStrain): i64 {
+    return _dravya_six_scale(a, factor, out);
+}
+
+# Volumetric strain: xx + yy + zz.
+#must_use
+fn dravya_strain_volumetric(s: *DravyaStrain): f64 { return _dravya_six_trace(s); }
+
+# The deviatoric strain: the normal strains less their mean, and the shear strains as they are. `out` may be `s`.
+fn dravya_strain_deviatoric(s: *DravyaStrain, out: *DravyaStrain): i64 { return _dravya_six_deviatoric(s, out); }
+
+# Von Mises' equivalent strain: sqrt(2/3 (e_xx^2 + e_yy^2 + e_zz^2 + (xy^2 + yz^2 + xz^2) / 2)), with e the deviator.
+#must_use
+fn dravya_strain_effective(s: *DravyaStrain): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    # the same in the components: (2 ((xx - yy)^2 + (yy - zz)^2 + (zz - xx)^2) + 3 (xy^2 + yz^2 + xz^2)) / 9
+    var a = _drx_add(&w, _drx_sqr(&w, _drx_gap(&w, s.xx, s.yy)), _drx_sqr(&w, _drx_gap(&w, s.yy, s.zz)));
+    a = _drx_scale(&w, _drx_add(&w, a, _drx_sqr(&w, _drx_gap(&w, s.zz, s.xx))), 1);
+    var b = _drx_add(&w, _drx_powi(&w, s.xy, 2), _drx_powi(&w, s.yz, 2));
+    b = _drx_muli(&w, _drx_add(&w, b, _drx_powi(&w, s.xz, 2)), 3);
+    return _drx_root(&w, _drx_add(&w, a, b), _drx_i(&w, 9));
+}
+
+# Appends the tensor's text, "[εxx=1.000e-3, …, γxz=0.000e0]", as 1.2.1's Display writes it.
+#must_use
+fn dravya_strain_display(s: *DravyaStrain, out: *DravyaBuf): i64 {
+    return _dravya_six_display(s, "εxx\0εyy\0εzz\0γxy\0γyz\0γxz\0", out);
+}
+
+# Engineering strain: (L - L0) / L0. 0.0, with a warning, for a zero original length.
+#must_use
+fn dravya_engineering_strain(original: f64, deformed: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _dravya_ratio(&w, _drx_gap(&w, deformed, original), _drx_f(&w, original),
+      "strain: engineering_strain: zero original length, returning 0.0");
+}
+
+# ln(b / a) for positive a and b.
+fn _dravya_ln_ratio(w, a: f64, b: f64): *DrX { return _drx_ln(w, _drx_div(w, _drx_f(w, b), _drx_f(w, a))); }
+
+# True strain: ln(L / L0). 0.0, with a warning, for a length that is not positive.
+#must_use
+fn dravya_true_strain(original: f64, deformed: f64): f64 {
+    if (original <= 0.0 || deformed <= 0.0) {
+        return _dravya_warn("strain: true_strain: non-positive input (original={}, deformed={}), returning 0.0",
+          original, deformed);
+    }
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_dravya_ln_ratio(&w, original, deformed));
+}
+
+# dravya_engineering_strain into `out`. DRAVYA_ERR_DIVISION_BY_ZERO for a zero original length.
+#must_use
+fn dravya_try_engineering_strain(original: f64, deformed: f64, out: *f64, err: *DravyaError): i64 {
+    if (original == 0.0) { return _dravya_by_zero(err, "engineering_strain: zero original length"); }
+    *out = dravya_engineering_strain(original, deformed);
+    return DRAVYA_ERR_NONE;
+}
+
+# dravya_true_strain into `out`. DRAVYA_ERR_INVALID_PARAMETER for a length that is not positive.
+#must_use
+fn dravya_try_true_strain(original: f64, deformed: f64, out: *f64, err: *DravyaError): i64 {
+    if (original <= 0.0) { return _dravya_bad(err, "original", original, "must be positive"); }
+    if (deformed <= 0.0) { return _dravya_bad(err, "deformed", deformed, "must be positive"); }
+    *out = dravya_true_strain(original, deformed);
+    return DRAVYA_ERR_NONE;
+}
+
+# Whether two tensors are equal, number by number.
+#must_use
+fn dravya_strain_eq(a: *DravyaStrain, b: *DravyaStrain): i64 { return _dravya_cells_eq(a, b, 6); }
+
+#must_use
+fn dravya_strain_to_json(s: *DravyaStrain, out: *DravyaBuf): i64 { return _dravya_six_to_json(s, out); }
+
+#must_use
+fn dravya_strain_from_json(s: *DravyaStrain, p, n, err: *DravyaError): i64 {
+    return _dravya_six_from_json(s, p, n, err);
+}

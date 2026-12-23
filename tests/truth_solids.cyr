@@ -1,0 +1,71 @@
+# truth_solids.cyr — which function each name of tests/golden/solids.txt stands for.
+
+fn _call_mohr(at, n, out): i64 {
+    var x: f64 = load64(at);
+    var y: f64 = load64(at + 8);
+    var a, k = dravya_drucker_prager_from_mohr_coulomb(x, y);
+    store64(out, load64(&a));
+    store64(out + 8, load64(&k));
+    return 2;
+}
+
+fn solids_find(name): i64 {
+    _find_open(name);
+    var p = &_call_plain;
+    _find("hookes_law", p, &dravya_hookes_law);
+    _find("bulk_modulus", p, &dravya_bulk_modulus);
+    _find("shear_modulus", p, &dravya_shear_modulus);
+    _find("lame_lambda", p, &dravya_lame_lambda);
+    _find("strain_from_stress", p, &dravya_strain_from_stress);
+    _find("youngs_from_shear", p, &dravya_youngs_from_shear);
+    _find("youngs_from_bulk_shear", p, &dravya_youngs_from_bulk_shear);
+    _find("poisson_from_bulk_shear", p, &dravya_poisson_from_bulk_shear);
+    _find("plane_stress_modulus", p, &dravya_plane_stress_modulus);
+    _find("plane_strain_modulus", p, &dravya_plane_strain_modulus);
+    _find("p_wave_modulus", p, &dravya_p_wave_modulus);
+    _find("poisson_from_youngs_shear", p, &dravya_poisson_from_youngs_shear);
+    _find("engineering_strain", p, &dravya_engineering_strain);
+    _find("true_strain", p, &dravya_true_strain);
+    _find("cantilever_deflection", p, &dravya_cantilever_deflection);
+    _find("cantilever_deflection_udl", p, &dravya_cantilever_deflection_udl);
+    _find("simply_supported_deflection", p, &dravya_simply_supported_deflection);
+    _find("simply_supported_deflection_udl", p, &dravya_simply_supported_deflection_udl);
+    _find("fixed_fixed_deflection", p, &dravya_fixed_fixed_deflection);
+    _find("bending_stress", p, &dravya_bending_stress);
+    _find("torsional_stress", p, &dravya_torsional_stress);
+    _find("shear_stress_beam", p, &dravya_shear_stress_beam);
+    _find("angle_of_twist", p, &dravya_angle_of_twist);
+    _find("euler_buckling_load", p, &dravya_euler_buckling_load);
+    _find("moment_of_inertia_rect", p, &dravya_moment_of_inertia_rect);
+    _find("moment_of_inertia_circle", p, &dravya_moment_of_inertia_circle);
+    _find("moment_of_inertia_hollow_circle", p, &dravya_moment_of_inertia_hollow_circle);
+    _find("moment_of_inertia_hollow_rect", p, &dravya_moment_of_inertia_hollow_rect);
+    _find("polar_moment_circle", p, &dravya_polar_moment_circle);
+    _find("polar_moment_hollow_circle", p, &dravya_polar_moment_hollow_circle);
+    _find("section_modulus_rect", p, &dravya_section_modulus_rect);
+    _find("section_modulus_circle", p, &dravya_section_modulus_circle);
+    _find("drucker_prager_from_mohr_coulomb", &_call_mohr, 0);
+    p = &_call_six;
+    _find("stress_hydrostatic", p, &dravya_stress_hydrostatic);
+    _find("stress_i1", p, &dravya_stress_i1);
+    _find("stress_i2", p, &dravya_stress_i2);
+    _find("stress_i3", p, &dravya_stress_i3);
+    _find("stress_j2", p, &dravya_stress_j2);
+    _find("stress_von_mises", p, &dravya_stress_von_mises);
+    _find("stress_octahedral_shear", p, &dravya_stress_octahedral_shear);
+    _find("stress_max_shear", p, &dravya_stress_max_shear);
+    _find("strain_volumetric", p, &dravya_strain_volumetric);
+    _find("strain_effective", p, &dravya_strain_effective);
+    _find("von_mises_check", p, &dravya_von_mises_check);
+    _find("tresca_check", p, &dravya_tresca_check);
+    _find("safety_factor", p, &dravya_safety_factor);
+    _find("safety_factor_tresca", p, &dravya_safety_factor_tresca);
+    _find("drucker_prager_check", p, &dravya_drucker_prager_check);
+    _find("stress_deviatoric", &_call_six_out, &dravya_stress_deviatoric);
+    _find("strain_deviatoric", &_call_six_out, &dravya_strain_deviatoric);
+    _find("stress_principal_stresses", &_call_six_three, &dravya_stress_principal_stresses);
+    _find("stress_add", &_call_six_six, &dravya_stress_add);
+    _find("stress_sub", &_call_six_six, &dravya_stress_sub);
+    _find("stress_scale", &_call_six_by, &dravya_stress_scale);
+    return _find_call;
+}

@@ -1,53 +1,54 @@
 # Dravya
 
-**Dravya** (द्रव्य — Sanskrit for "substance, matter") — material science engine for the [AGNOS](https://github.com/MacCracken/agnosticos) ecosystem.
+**Dravya** (द्रव्य, Sanskrit for "substance, matter") is the material science engine of the
+[AGNOS](https://github.com/MacCracken/agnosticos) ecosystem, written in [Cyrius](https://github.com/MacCracken/cyrius).
+
+**Every number it returns is the exact value of its formula, rounded once** to the nearest binary64. That one error limit holds
+for every function, and the results are the same bits on x86_64, aarch64 and Windows
+([ADR 002](docs/adr/002-one-error-limit.md)). It costs time: microseconds, not nanoseconds
+([benchmarks](docs/benchmarks-rust-v-cyrius.md)).
+
+dravya was a Rust crate up to 1.2.1. The port has all of its features, and is not released yet. Where the two differ, both
+values are in the [list of conflicts](docs/development/conflicts.md); the [migration guide](docs/guides/migration-from-rust.md)
+says what became of each part.
 
 ## Features
 
-- **Materials** — 13 handbook-verified presets (structural steel, 6061-T6 aluminum, C11000 copper, Ti-6Al-4V, soda-lime glass, rubber, C30 concrete, oak, UD carbon fiber, 304 stainless, gray cast iron, C36000 brass, HDPE) with E, ν, σ_y, σ_uts, ρ, α; validated constructor; temperature-dependent interpolation
-- **Stress** — symmetric tensor (Voigt), von Mises, Tresca, closed-form principal stresses, invariants (I1/I2/I3/J2), deviatoric, octahedral shear, arithmetic ops
-- **Strain** — engineering/true strain, volumetric, deviatoric, effective (equivalent) strain, arithmetic ops
-- **Elasticity** — Hooke's law, bulk/shear modulus, Lamé parameters, reverse conversions (G,ν→E; K,G→E,ν), plane stress/strain moduli, P-wave modulus
-- **Yield** — von Mises and Tresca yield checks and safety factors, Drucker-Prager (concrete/rock/soil) with Mohr-Coulomb conversion
-- **Beams** — deflection (point load, UDL, fixed-fixed), bending/shear/torsion stress, angle of twist, Euler buckling, moment of inertia (rect, circle, hollow), polar moment, section modulus
-- **Constitutive** — 6×6 isotropic stiffness/compliance, 3D Hooke's law, elastic-perfectly-plastic, bilinear, Ramberg-Osgood (forward + Newton inverse), isotropic/kinematic/combined hardening, Johnson-Cook, Neo-Hookean, orthotropic 3D
-- **Composites** — lamina Q / Q̄, Classical Laminate Theory ABD matrix and inverse, ply stress transformation, max stress / max strain / Tsai-Hill / Tsai-Wu / Hashin failure, progressive ply-discount failure
-- **Fracture** — Mode I/II/III stress intensity factors (center, edge, penny, finite width, crack at hole), fracture toughness checks, critical crack length, J-integral, Paris law rate and life
-- **Fatigue** — Basquin (cycle and reversal forms), Miner's rule, Goodman/Gerber/Soderberg, Marin factors, Coffin-Manson, Neuber's rule, S-N interpolation, ASTM E1049 rainflow counting
-- **Thermal** *(feature `thermal`)* — [ushma](https://crates.io/crates/ushma) coupling: thermal strain/stress tensors, grid and network stress fields, transient thermal stress, thermal fatigue
-- **Bridges** — primitive-value conversions for sharira, impetus, ushma, bijli, and khanij
-- **Soorat integration** *(feature `soorat-compat`)* — stress-field, deformation, fracture, and fatigue-damage visualization data
+- **Materials**: 13 presets with E, ν, yield and tensile strength, density and expansion; tables over temperature.
+  [Where the numbers come from](docs/development/sources.md), and which are still unchecked
+- **Stress and strain**: tensors, invariants, principal stresses, von Mises, engineering and true strain
+- **Elasticity**: Hooke's law and the moduli, in every direction
+- **Yield**: von Mises, Tresca, Drucker-Prager
+- **Beams**: deflection, bending, shear, torsion, Euler buckling, sections
+- **Constitutive models**: elastic-perfectly-plastic, bilinear, Ramberg-Osgood and its inverse, isotropic, kinematic and
+  combined hardening, Johnson-Cook, neo-Hookean, orthotropic solids
+- **Composites**: laminate theory, ply stresses, maximum stress and strain, Tsai-Hill, Tsai-Wu, Hashin, progressive failure
+- **Fracture**: stress intensity in modes I, II and III, toughness, J, Paris
+- **Fatigue**: Basquin, Miner, Goodman, Gerber, Soderberg, Marin, Coffin-Manson, Neuber, ASTM E1049 rainflow counting
+- **Bridges**: plain-number conversions for sharira, impetus, ushma, bijli and khanij; fields for soorat to draw
+- **Thermal stress**, on [ushma](https://github.com/MacCracken/ushma)'s grids and networks: a bundle of its own
 
-## Quick Start
+## Quick start
 
-```rust
-use dravya::{material::Material, stress::StressTensor, yield_criteria};
-
-let steel = Material::steel();
-let s = StressTensor::uniaxial(200e6);
-let sf = yield_criteria::safety_factor(&s, steel.yield_strength);
-println!("Safety factor: {sf:.2}"); // 1.25
+```cyrius
+var steel: DravyaMaterial;
+if (dravya_material_steel(&steel) != DRAVYA_ERR_NONE) { return 1; }
+var s: DravyaStress;
+dravya_stress_uniaxial(&s, 200000000.0);
+fmt_float(dravya_safety_factor(&s, steel.yield_strength), 2);        # 1.25
 ```
 
-## Feature flags
+[Getting started](docs/guides/getting-started.md) shows how to name dravya in a `cyrius.cyml`.
 
-| Feature | Enables |
+| Bundle | What it needs |
 |---|---|
-| `thermal` | `thermal` module (depends on `ushma`) |
-| `soorat-compat` | `integration::soorat` visualization structs |
-| `logging` | `logging::init()` tracing subscriber helper |
-
-## Dependency Stack
-
-- [hisab](https://crates.io/crates/hisab) — numerics (matrix inverse, Newton-Raphson, `EPSILON_F64`)
-- [ushma](https://crates.io/crates/ushma) — thermodynamics (optional, `thermal`)
-- serde, thiserror, tracing
-
-MSRV: Rust 1.100 (edition 2024).
+| `dist/dravya.cyr` | the Cyrius standard library |
+| `dist/dravya-thermal.cyr` | `dravya.cyr`, and ushma with the hisab it brings |
 
 ## Consumers
 
-impetus (collision materials), soorat (PBR from physical properties), kiran/joshua (destructible environments), ushma (thermal expansion), sharira (biomechanics).
+impetus (collision materials), soorat (rendering from physical properties), kiran/joshua (destructible environments), ushma
+(thermal expansion), sharira (biomechanics).
 
 ## License
 

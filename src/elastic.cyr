@@ -1,0 +1,150 @@
+# elastic.cyr — elastic constants of an isotropic solid, and Hooke's law.
+#
+# `e` is Young's modulus and `nu` Poisson's ratio, `k` the bulk and `g` the shear modulus. Where a formula divides by 0,
+# the plain function returns 0.0 and warns, and the `try` one returns DRAVYA_ERR_DIVISION_BY_ZERO. Only a divisor that
+# is exactly 0 is one: 1.2.1 took any below 1e-12 for it (ADR 003).
+
+# n / d, or 0.0 and the warning when d is 0.
+fn _dravya_ratio(w, n, d: *DrX, what: cstring): f64 {
+    if (d.cls == _DRX_ZERO) { return _dravya_warn(what, 0.0, 0.0); }
+    return _drx_quot(w, n, d);
+}
+
+# a b c d, exact until it is rounded.
+fn _dravya_product(a: f64, b: f64, c: f64, d: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_drx_mul(&w, _drx_ff(&w, a, b), _drx_ff(&w, c, d)));
+}
+
+# 1 + nu and 1 - 2 nu.
+fn _dravya_one_nu(w, nu: f64): *DrX { return _drx_add(w, _drx_i(w, 1), _drx_f(w, nu)); }
+fn _dravya_one_2nu(w, nu: f64): *DrX { return _drx_sub(w, _drx_i(w, 1), _drx_scale(w, _drx_f(w, nu), 1)); }
+
+# Hooke's law: sigma = E * strain.
+#must_use
+fn dravya_hookes_law(e: f64, strain: f64): f64 { return _drx_fmul(e, strain); }
+
+# Bulk modulus: K = E / (3 (1 - 2 nu)).
+#must_use
+fn dravya_bulk_modulus(e: f64, nu: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d = _drx_muli(&w, _dravya_one_2nu(&w, nu), 3);
+    return _dravya_ratio(&w, _drx_f(&w, e), d, "elastic: bulk_modulus: nu = 0.5 (incompressible), returning 0.0");
+}
+
+# Shear modulus: G = E / (2 (1 + nu)).
+#must_use
+fn dravya_shear_modulus(e: f64, nu: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d = _drx_scale(&w, _dravya_one_nu(&w, nu), 1);
+    return _dravya_ratio(&w, _drx_f(&w, e), d, "elastic: shear_modulus: nu = -1, returning 0.0");
+}
+
+# First Lame parameter: lambda = E nu / ((1 + nu)(1 - 2 nu)).
+#must_use
+fn dravya_lame_lambda(e: f64, nu: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d = _drx_mul(&w, _dravya_one_nu(&w, nu), _dravya_one_2nu(&w, nu));
+    return _dravya_ratio(&w, _drx_ff(&w, e, nu), d, "elastic: lame_lambda: nu = 0.5 or -1, returning 0.0");
+}
+
+# Strain of a stress, Hooke's law the other way: epsilon = sigma / E.
+#must_use
+fn dravya_strain_from_stress(e: f64, stress: f64): f64 {
+    if (e == 0.0) { return _dravya_warn("elastic: strain_from_stress: zero modulus, returning 0.0", 0.0, 0.0); }
+    return _drx_fdiv(stress, e);
+}
+
+# Young's modulus from the shear modulus and Poisson's ratio: E = 2 G (1 + nu).
+#must_use
+fn dravya_youngs_from_shear(g: f64, nu: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    return _drx_out(_drx_scale(&w, _drx_mulf(&w, _dravya_one_nu(&w, nu), g), 1));
+}
+
+# 3 K + G.
+fn _dravya_three_k_g(w, k: f64, g: f64): *DrX { return _drx_add(w, _drx_muli(w, _drx_f(w, k), 3), _drx_f(w, g)); }
+
+# Young's modulus from the bulk and shear moduli: E = 9 K G / (3 K + G).
+#must_use
+fn dravya_youngs_from_bulk_shear(k: f64, g: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var n = _drx_muli(&w, _drx_ff(&w, k, g), 9);
+    return _dravya_ratio(&w, n, _dravya_three_k_g(&w, k, g),
+      "elastic: youngs_from_bulk_shear: 3K + G = 0, returning 0.0");
+}
+
+# Poisson's ratio from the bulk and shear moduli: nu = (3 K - 2 G) / (2 (3 K + G)).
+#must_use
+fn dravya_poisson_from_bulk_shear(k: f64, g: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var n = _drx_sub(&w, _drx_muli(&w, _drx_f(&w, k), 3), _drx_scale(&w, _drx_f(&w, g), 1));
+    var d = _drx_scale(&w, _dravya_three_k_g(&w, k, g), 1);
+    return _dravya_ratio(&w, n, d, "elastic: poisson_from_bulk_shear: 3K + G = 0, returning 0.0");
+}
+
+# Plane stress reduced modulus: E / (1 - nu^2), the plane-stress stiffness Q11. It is also the modulus E' of plane
+# strain in fracture mechanics (K^2 = G E') and in Hertz's contact.
+#must_use
+fn dravya_plane_stress_modulus(e: f64, nu: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d = _drx_sub(&w, _drx_i(&w, 1), _drx_powi(&w, nu, 2));
+    return _dravya_ratio(&w, _drx_f(&w, e), d, "elastic: plane_stress_modulus: nu = 1 or -1, returning 0.0");
+}
+
+# Plane strain reduced modulus: E (1 - nu) / ((1 + nu)(1 - 2 nu)), the plane-strain stiffness C11, also called the
+# constrained or P-wave modulus. It is not fracture mechanics' E' = E / (1 - nu^2): that is dravya_plane_stress_modulus.
+#must_use
+fn dravya_plane_strain_modulus(e: f64, nu: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var n = _drx_mulf(&w, _drx_gap(&w, 1.0, nu), e);
+    var d = _drx_mul(&w, _dravya_one_nu(&w, nu), _dravya_one_2nu(&w, nu));
+    return _dravya_ratio(&w, n, d, "elastic: plane_strain_modulus: nu = 0.5 or -1, returning 0.0");
+}
+
+# P-wave modulus: M = E (1 - nu) / ((1 + nu)(1 - 2 nu)) = K + 4 G / 3. Longitudinal waves travel at sqrt(M / rho).
+#must_use
+fn dravya_p_wave_modulus(e: f64, nu: f64): f64 { return dravya_plane_strain_modulus(e, nu); }
+
+# Poisson's ratio from Young's and the shear modulus: nu = E / (2 G) - 1.
+#must_use
+fn dravya_poisson_from_youngs_shear(e: f64, g: f64): f64 {
+    var w: i64[_DRX_SPACE];
+    _drx_open(&w, _DRX_SPACE);
+    var d = _drx_scale(&w, _drx_f(&w, g), 1);
+    var n = _drx_sub(&w, _drx_f(&w, e), d);
+    return _dravya_ratio(&w, n, d, "elastic: poisson_from_youngs_shear: zero shear modulus, returning 0.0");
+}
+
+# dravya_bulk_modulus into `out`. DRAVYA_ERR_DIVISION_BY_ZERO for nu = 0.5.
+#must_use
+fn dravya_try_bulk_modulus(e: f64, nu: f64, out: *f64, err: *DravyaError): i64 {
+    if (nu == 0.5) { return _dravya_by_zero(err, "bulk_modulus: v=0.5 (incompressible)"); }
+    *out = dravya_bulk_modulus(e, nu);
+    return DRAVYA_ERR_NONE;
+}
+
+# dravya_shear_modulus into `out`. DRAVYA_ERR_DIVISION_BY_ZERO for nu = -1.
+#must_use
+fn dravya_try_shear_modulus(e: f64, nu: f64, out: *f64, err: *DravyaError): i64 {
+    if (nu == -1.0) { return _dravya_by_zero(err, "shear_modulus: v=-1.0"); }
+    *out = dravya_shear_modulus(e, nu);
+    return DRAVYA_ERR_NONE;
+}
+
+# dravya_strain_from_stress into `out`. DRAVYA_ERR_DIVISION_BY_ZERO for e = 0.
+#must_use
+fn dravya_try_strain_from_stress(e: f64, stress: f64, out: *f64, err: *DravyaError): i64 {
+    if (e == 0.0) { return _dravya_by_zero(err, "strain_from_stress: zero modulus"); }
+    *out = dravya_strain_from_stress(e, stress);
+    return DRAVYA_ERR_NONE;
+}

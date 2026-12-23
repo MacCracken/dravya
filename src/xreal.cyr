@@ -1,0 +1,1028 @@
+# xreal.cyr — the arithmetic under every result: integers of any length, so that a result is rounded once, at the end.
+#
+# dravya's one error limit (ADR 002) is half a unit in the last place: a function returns the binary64 number nearest to
+# the exact value of its formula at the arguments it was given, ties to even. This file is how. An argument is taken as
+# the exact number it is; sums, differences and products are exact; quotients, roots, exponentials, logarithms and the
+# circular functions carry at least 384 bits; and the last step rounds. All of it is integer arithmetic, so every target
+# computes the same bits. The few binary64 operations here only seed an iteration, and are single IEEE 754 operations,
+# which are the same everywhere too.
+#
+# A number lives in a workspace, an array on the caller's frame, so nothing is allocated, shared or freed:
+#
+#     var w: i64[_DRX_SPACE];
+#     _drx_open(&w, _DRX_SPACE);
+#     return _drx_quot(&w, _drx_f(&w, e), _drx_f(&w, g));
+#
+# Every operation puts its result on top of the workspace and returns its address; its operands stay as they were.
+# `_drx_mark` and `_drx_keep` give back what a loop used. When a workspace is full the result is NaN, and never a write
+# past its end. tests/numbers.fcyr runs every function over the extremes of its arguments, where a workspace that is too
+# small would show as that NaN.
+#
+# Private to dravya: the names start with `_drx_`.
+
+# A number: (-1)^neg * m * 2^exp, where m is the n 64-bit limbs that follow the record, the lowest first, and neither
+# the highest nor the lowest limb is 0. `cls` is the class. `apx` is 1 for a number that was cut to _DRX_LIMBS limbs
+# somewhere on its way, and 0 for one that is exact.
+struct DrX { cls; neg; exp; n; apx; }
+
+const _DRX_ZERO = 0;
+const _DRX_FINITE = 1;
+const _DRX_INF = 2;
+const _DRX_NAN = 3;
+
+const _DRX_HEAD = 40;                      # the record's bytes, before the limbs
+const _DRX_LIMBS = 7;                      # what an approximate number keeps: at least 385 bits
+const _DRX_SPAN = 240;                     # the longest exact sum, in limbs: past a degree 7 polynomial in binary64s
+const _DRX_NEAR = 250;                     # an approximate difference this many bits below its terms is 0
+const _DRX_TOP = 1 << 63;
+
+const _DRX_SPACE = 4096;                   # a workspace for one formula, in slots
+const _DRX_SPACE_BIG = 12288;              # and for a cubic's or a determinant's: the most a frame may hold is 15360
+
+const _DRX_NAN_BITS = 0x7FF8000000000000;
+const _DRX_INF_BITS = 0x7FF0000000000000;
+const _DRX_FRAC = 0x000FFFFFFFFFFFFF;
+const _DRX_HIDDEN = 0x0010000000000000;
+
+# The workspace ------------------------------------------------------------------------------------------------------
+
+# Four words, then a NaN to hand out when there is no room: the first free byte, the end, 1 once it was full, and the
+# highest use so far.
+const _DRX_WHEAD = 72;
+
+# Makes the `slots` words at `w` an empty workspace.
+fn _drx_open(w, slots): i64 {
+    store64(w, w + _DRX_WHEAD);
+    store64(w + 8, w + slots * 8);
+    store64(w + 16, 0);
+    store64(w + 24, 0);
+    var p: *DrX = _drx_full(w);
+    p.cls = _DRX_NAN;
+    p.neg = 0;
+    p.exp = 0;
+    p.n = 0;
+    p.apx = 0;
+    return 0;
+}
+
+# Room for a number of up to `limbs` limbs on top of `w`, still free; 0 when there is none.
+#must_use
+fn _drx_room(w, limbs): *DrX {
+    var p = load64(w);
+    var end = _drx_limbs(p) + limbs * 8;
+    if (end > load64(w + 8)) {
+        store64(w + 16, 1);
+        return 0;
+    }
+    if (end - w > load64(w + 24)) { store64(w + 24, end - w); }
+    return p;
+}
+
+# The NaN that stands for "no room".
+#must_use
+fn _drx_full(w): *DrX { return w + 32; }
+
+# Where `w` stands, for _drx_keep.
+#must_use
+fn _drx_mark(w): i64 { return load64(w); }
+
+# Gives back everything above `mark` but the number `a`, which moves down to it.
+fn _drx_keep(w, mark, a): *DrX {
+    if (a < mark) {
+        store64(w, mark);
+        return a;
+    }
+    var words = (_DRX_HEAD >> 3) + load64(a + 24);
+    var i = 0;
+    while (i < words) {
+        store64(mark + i * 8, load64(a + i * 8));
+        i = i + 1;
+    }
+    store64(w, mark + words * 8);
+    return mark;
+}
+
+# Bits -----------------------------------------------------------------------------------------------------------------
+
+# How many bits x has, taken as unsigned: 0 for 0, 64 for one with its top bit set.
+#must_use
+fn _drx_bitlen(x): i64 {
+    if (x == 0) { return 0; }
+    var n = 1;
+    if ((x >> 32) != 0) { n = n + 32; x = x >> 32; }
+    if ((x >> 16) != 0) { n = n + 16; x = x >> 16; }
+    if ((x >> 8) != 0) { n = n + 8; x = x >> 8; }
+    if ((x >> 4) != 0) { n = n + 4; x = x >> 4; }
+    if ((x >> 2) != 0) { n = n + 2; x = x >> 2; }
+    return n + (x >> 1);
+}
+
+# The binary64 number with these bits.
+#must_use
+fn _drx_from_bits(b): f64 {
+    var x: f64 = load64(&b);
+    return x;
+}
+
+# Where a number's limbs start.
+#must_use
+#inline
+fn _drx_limbs(a): i64 { return a + _DRX_HEAD; }
+
+# 2^k, for a k in a normal binary64 number's range.
+#must_use
+fn _drx_two(k): f64 { return _drx_from_bits((k + 1023) << 52); }
+
+# The exponent of a's leading bit: 2^k <= |a| < 2^(k+1). For a finite number that is not 0.
+#must_use
+fn _drx_mag(a: *DrX): i64 {
+    return a.exp + 64 * (a.n - 1) + _drx_bitlen(load64(_drx_limbs(a) + (a.n - 1) * 8)) - 1;
+}
+
+# Limb k of a, 0 outside it.
+#must_use
+fn _drx_limb(a: *DrX, k): i64 {
+    if (k < 0 || k >= a.n) { return 0; }
+    return load64(_drx_limbs(a) + k * 8);
+}
+
+# The 64 bits of a's integer m from bit `pos` up, which may lie outside it.
+#must_use
+fn _drx_window(a: *DrX, pos): i64 {
+    var k = pos >>> 6;
+    var s = pos & 63;
+    if (s == 0) { return _drx_limb(a, k); }
+    return (_drx_limb(a, k) >> s) | (_drx_limb(a, k + 1) << (64 - s));
+}
+
+# |a| / 2^_drx_mag(a) cut to a binary64 number: 1 <= x < 2.
+#must_use
+fn _drx_lead(a: *DrX): f64 {
+    var top = 64 * (a.n - 1) + _drx_bitlen(load64(_drx_limbs(a) + (a.n - 1) * 8));
+    return _drx_from_bits((1023 << 52) | (_drx_window(a, top - 53) & _DRX_FRAC));
+}
+
+# Making numbers -------------------------------------------------------------------------------------------------------
+
+# A number with no limbs: 0, an infinity or a NaN.
+fn _drx_special(w, cls, neg): *DrX {
+    var p: *DrX = _drx_room(w, 0);
+    if (p == 0) { return _drx_full(w); }
+    p.cls = cls;
+    p.neg = neg;
+    p.exp = 0;
+    p.n = 0;
+    p.apx = 0;
+    store64(w, _drx_limbs(p));
+    return p;
+}
+
+# (-1)^neg * m * 2^exp for an m of 64 bits, taken as unsigned.
+fn _drx_word(w, neg, m, exp): *DrX {
+    if (m == 0) { return _drx_special(w, _DRX_ZERO, 0); }
+    var p: *DrX = _drx_room(w, 1);
+    if (p == 0) { return _drx_full(w); }
+    if ((m & 0xFFFFFFFF) == 0) { m = m >> 32; exp = exp + 32; }
+    if ((m & 0xFFFF) == 0) { m = m >> 16; exp = exp + 16; }
+    if ((m & 0xFF) == 0) { m = m >> 8; exp = exp + 8; }
+    if ((m & 0xF) == 0) { m = m >> 4; exp = exp + 4; }
+    if ((m & 3) == 0) { m = m >> 2; exp = exp + 2; }
+    if ((m & 1) == 0) { m = m >> 1; exp = exp + 1; }
+    p.cls = _DRX_FINITE;
+    p.neg = neg;
+    p.exp = exp;
+    p.n = 1;
+    p.apx = 0;
+    store64(_drx_limbs(p), m);
+    store64(w, _drx_limbs(p) + 8);
+    return p;
+}
+
+# The exact value of a binary64 number.
+fn _drx_f(w, x: f64): *DrX {
+    var b = load64(&x);
+    var neg = b >> 63;
+    var e = (b >> 52) & 2047;
+    var m = b & _DRX_FRAC;
+    if (e == 2047) {
+        if (m != 0) { return _drx_full(w); }
+        return _drx_special(w, _DRX_INF, neg);
+    }
+    if (e == 0) { return _drx_word(w, neg, m, -1074); }
+    return _drx_word(w, neg, m | _DRX_HIDDEN, e - 1075);
+}
+
+# The integer n.
+fn _drx_i(w, n): *DrX {
+    if (n < 0) { return _drx_word(w, 1, -n, 0); }
+    return _drx_word(w, 0, n, 0);
+}
+
+# The limbs of a table, times 2^-down.
+fn _drx_table(w, limbs, n, down): *DrX {
+    var p: *DrX = _drx_room(w, n);
+    if (p == 0) { return _drx_full(w); }
+    p.cls = _DRX_FINITE;
+    p.neg = 0;
+    p.exp = -down;
+    p.n = n;
+    p.apx = 1;
+    var i = 0;
+    while (i < n) {
+        store64(_drx_limbs(p) + i * 8, load64(limbs + i * 8));
+        i = i + 1;
+    }
+    store64(w, _drx_limbs(p) + n * 8);
+    return p;
+}
+
+# pi, to 512 bits.
+fn _drx_pi(w): *DrX {
+    return _drx_table(w, &_DRX_PI + (_DRX_PI_LIMBS - 8) * 8, 8, _DRX_PI_EXP - (_DRX_PI_LIMBS - 8) * 64);
+}
+
+# ln 2, to 512 bits.
+fn _drx_ln2(w): *DrX { return _drx_table(w, &_DRX_LN2, _DRX_LN2_LIMBS, _DRX_LN2_EXP); }
+
+# Takes the finite number just written at `p`, with p.n limbs that may have zeros at either end: cuts the zeros, and an
+# approximate one to _DRX_LIMBS limbs.
+fn _drx_take(w, p: *DrX): *DrX {
+    var limb = _drx_limbs(p);
+    var n = p.n;
+    while (n > 0 && load64(limb + (n - 1) * 8) == 0) { n = n - 1; }
+    if (n == 0) {
+        p.cls = _DRX_ZERO;
+        p.neg = 0;
+        p.exp = 0;
+        p.n = 0;
+        store64(w, _drx_limbs(p));
+        return p;
+    }
+    var low = 0;
+    if (p.apx == 1 && n > _DRX_LIMBS) { low = n - _DRX_LIMBS; }
+    while (load64(limb + low * 8) == 0) { low = low + 1; }
+    if (low > 0) {
+        n = n - low;
+        p.exp = p.exp + 64 * low;
+        var i = 0;
+        while (i < n) {
+            store64(limb + i * 8, load64(limb + (i + low) * 8));
+            i = i + 1;
+        }
+    }
+    p.n = n;
+    store64(w, limb + n * 8);
+    return p;
+}
+
+# (-1)^neg * |a| * 2^k.
+fn _drx_copy(w, a: *DrX, neg, k): *DrX {
+    var p: *DrX = _drx_room(w, a.n);
+    if (p == 0) { return _drx_full(w); }
+    p.cls = a.cls;
+    p.neg = neg;
+    if (a.cls == _DRX_ZERO) { p.neg = 0; }
+    p.exp = a.exp + k;
+    p.n = a.n;
+    p.apx = a.apx;
+    var i = 0;
+    while (i < a.n) {
+        store64(_drx_limbs(p) + i * 8, load64(_drx_limbs(a) + i * 8));
+        i = i + 1;
+    }
+    store64(w, _drx_limbs(p) + a.n * 8);
+    return p;
+}
+
+# -a, |a| and a * 2^k.
+fn _drx_neg(w, a: *DrX): *DrX { return _drx_copy(w, a, 1 - a.neg, 0); }
+fn _drx_abs(w, a: *DrX): *DrX { return _drx_copy(w, a, 0, 0); }
+fn _drx_scale(w, a: *DrX, k): *DrX { return _drx_copy(w, a, a.neg, k); }
+
+# Exact arithmetic -----------------------------------------------------------------------------------------------------
+
+# a * b.
+fn _drx_mul(w, a: *DrX, b: *DrX): *DrX {
+    if (a.cls >= _DRX_INF || b.cls >= _DRX_INF) {
+        if (a.cls == _DRX_NAN || b.cls == _DRX_NAN || a.cls == _DRX_ZERO || b.cls == _DRX_ZERO) { return _drx_full(w); }
+        return _drx_special(w, _DRX_INF, a.neg ^ b.neg);
+    }
+    if (a.cls == _DRX_ZERO || b.cls == _DRX_ZERO) { return _drx_special(w, _DRX_ZERO, 0); }
+    var n = a.n;
+    var m = b.n;
+    var p: *DrX = _drx_room(w, n + m);
+    if (p == 0) { return _drx_full(w); }
+    p.cls = _DRX_FINITE;
+    p.neg = a.neg ^ b.neg;
+    p.exp = a.exp + b.exp;
+    p.n = n + m;
+    p.apx = a.apx | b.apx;
+    var r = _drx_limbs(p);
+    var j = 0;
+    while (j < m) {
+        store64(r + j * 8, 0);
+        j = j + 1;
+    }
+    var i = 0;
+    while (i < n) {
+        var x = load64(_drx_limbs(a) + i * 8);
+        var y = _drx_limbs(b);
+        var q = r + i * 8;
+        var c = 0;
+        j = m;
+        while (j > 0) {
+            var u = load64(y);
+            var lo = x * u;
+            var hi = mulh64(x, u);
+            lo = lo + c;
+            hi = hi + ((lo ^ _DRX_TOP) < (c ^ _DRX_TOP));
+            var t = load64(q);
+            lo = lo + t;
+            hi = hi + ((lo ^ _DRX_TOP) < (t ^ _DRX_TOP));
+            store64(q, lo);
+            c = hi;
+            q = q + 8;
+            y = y + 8;
+            j = j - 1;
+        }
+        store64(q, c);
+        i = i + 1;
+    }
+    return _drx_take(w, p);
+}
+
+fn _drx_sqr(w, a: *DrX): *DrX { return _drx_mul(w, a, a); }
+
+# a * n for an integer n.
+fn _drx_muli(w, a: *DrX, n): *DrX {
+    var mark = _drx_mark(w);
+    var k = _drx_i(w, n);
+    var r = _drx_mul(w, a, k);
+    return _drx_keep(w, mark, r);
+}
+
+# a + (-1)^flip * b.
+fn _drx_plus(w, a: *DrX, b: *DrX, flip): *DrX {
+    var bn = b.neg ^ flip;
+    if (a.cls >= _DRX_INF || b.cls >= _DRX_INF) {
+        if (a.cls == _DRX_NAN || b.cls == _DRX_NAN) { return _drx_full(w); }
+        if (a.cls == _DRX_INF && b.cls == _DRX_INF && a.neg != bn) { return _drx_full(w); }
+        if (a.cls == _DRX_INF) { return _drx_special(w, _DRX_INF, a.neg); }
+        return _drx_special(w, _DRX_INF, bn);
+    }
+    if (a.cls == _DRX_ZERO) { return _drx_copy(w, b, bn, 0); }
+    if (b.cls == _DRX_ZERO) { return _drx_copy(w, a, a.neg, 0); }
+    # u has the higher lowest bit, and is shifted up to v's.
+    var u: *DrX = a;
+    var v: *DrX = b;
+    var un = a.neg;
+    var vn = bn;
+    if (a.exp < b.exp) {
+        u = b;
+        v = a;
+        un = bn;
+        vn = a.neg;
+    }
+    var d = u.exp - v.exp;
+    var apx = a.apx | b.apx;
+    var skip = 0;                          # v's limbs that are let go when the sum would be too long
+    var words = (d >> 6) + u.n + 1;
+    if (words > _DRX_SPAN) {
+        skip = words - _DRX_SPAN;
+        apx = 1;
+        if (skip >= v.n) {
+            var far: *DrX = _drx_copy(w, u, un, 0);
+            if (far.cls == _DRX_FINITE) { far.apx = 1; }
+            return far;
+        }
+        d = d - 64 * skip;
+        words = _DRX_SPAN;
+    }
+    var vw = v.n - skip;
+    if (vw > words) { words = vw; }
+    words = words + 1;
+    var p: *DrX = _drx_room(w, words);
+    if (p == 0) { return _drx_full(w); }
+    p.cls = _DRX_FINITE;
+    p.neg = un;
+    p.exp = v.exp + 64 * skip;
+    p.n = words;
+    p.apx = apx;
+    var r = _drx_limbs(p);
+    var from = _drx_limbs(u);
+    var lift = d >> 6;
+    var s = d & 63;
+    var i = 0;
+    while (i < lift) {
+        store64(r + i * 8, 0);
+        i = i + 1;
+    }
+    var c = 0;
+    var k = 0;
+    while (k < u.n) {
+        var x = load64(from + k * 8);
+        store64(r + i * 8, (x << s) | c);
+        c = 0;
+        if (s != 0) { c = x >> (64 - s); }
+        i = i + 1;
+        k = k + 1;
+    }
+    while (i < words) {
+        store64(r + i * 8, c);
+        c = 0;
+        i = i + 1;
+    }
+    from = _drx_limbs(v) + skip * 8;
+    c = 0;
+    i = 0;
+    if (un == vn) {
+        while (i < vw || c != 0) {
+            var y = c;
+            c = 0;
+            if (i < vw) {
+                var t = load64(from + i * 8);
+                y = y + t;
+                c = (y ^ _DRX_TOP) < (t ^ _DRX_TOP);
+            }
+            var z = load64(r + i * 8) + y;
+            c = c + ((z ^ _DRX_TOP) < (y ^ _DRX_TOP));
+            store64(r + i * 8, z);
+            i = i + 1;
+        }
+        return _drx_take(w, p);
+    }
+    while (i < words) {
+        var y = c;
+        c = 0;
+        if (i < vw) {
+            var t = load64(from + i * 8);
+            y = y + t;
+            c = (y ^ _DRX_TOP) < (t ^ _DRX_TOP);
+        } elif (y == 0) {
+            break;
+        }
+        var x = load64(r + i * 8);
+        store64(r + i * 8, x - y);
+        c = c + ((x ^ _DRX_TOP) < (y ^ _DRX_TOP));
+        i = i + 1;
+    }
+    if (c != 0) {                          # v was the larger: the negative of what was written
+        p.neg = vn;
+        c = 1;
+        i = 0;
+        while (i < words) {
+            var z = (load64(r + i * 8) ^ -1) + c;
+            if (z != 0) { c = 0; }
+            store64(r + i * 8, z);
+            i = i + 1;
+        }
+    }
+    return _drx_take(w, p);
+}
+
+# a + b and a - b.
+fn _drx_add(w, a, b): *DrX { return _drx_plus(w, a, b, 0); }
+fn _drx_sub(w, a, b): *DrX { return _drx_plus(w, a, b, 1); }
+
+# a, or 0 when a is approximate and lies _DRX_NEAR bits below `scale`: what is left of terms of that size that cancel.
+fn _drx_settle(w, a: *DrX, scale: *DrX): *DrX {
+    if (a.apx == 0 || a.cls != _DRX_FINITE || scale.cls != _DRX_FINITE) { return a; }
+    if (_drx_mag(a) + _DRX_NEAR < _drx_mag(scale)) { return _drx_special(w, _DRX_ZERO, 0); }
+    return a;
+}
+
+# -1, 0 or 1.
+#must_use
+fn _drx_sign(a: *DrX): i64 {
+    if (a.cls == _DRX_ZERO) { return 0; }
+    return 1 - 2 * a.neg;
+}
+
+# The sign of a - b, or 2 when either is a NaN.
+#must_use
+fn _drx_cmp(w, a: *DrX, b: *DrX): i64 {
+    if (a.cls == _DRX_NAN || b.cls == _DRX_NAN) { return 2; }
+    if (a.cls == _DRX_INF && b.cls == _DRX_INF && a.neg == b.neg) { return 0; }
+    var mark = _drx_mark(w);
+    var d: *DrX = _drx_sub(w, a, b);
+    if (d.cls == _DRX_NAN) { return 2; }
+    d = _drx_settle(w, d, a);
+    var s = _drx_sign(d);
+    store64(w, mark);
+    return s;
+}
+
+# Rounding to binary64 -------------------------------------------------------------------------------------------------
+
+# |a| as (M + f) * 2^e, with M the integer that a binary64 number of a's size holds: M, e, and f against one half: -1
+# below, 0 equal, 1 above, 2 so near that an approximate `a` cannot tell.
+fn _drx_split(a: *DrX): (i64, i64, i64) {
+    var top = 64 * (a.n - 1) + _drx_bitlen(load64(_drx_limbs(a) + (a.n - 1) * 8));
+    var keep = 53;
+    var mag = a.exp + top - 1;
+    if (mag < -1022) { keep = mag + 1075; }
+    if (keep < 0) { return (0, -1074, -1); }
+    var pos = top - keep;
+    var m = 0;
+    if (keep > 0) { m = _drx_window(a, pos); }
+    var x = _drx_window(a, pos - 64);
+    var y = _drx_window(a, pos - 128);
+    var z = _drx_window(a, pos - 192);
+    var f = -1;
+    if (x < 0) { f = 1; }
+    if (x == _DRX_TOP && y == 0 && z == 0) {
+        if (a.apx == 1) {
+            f = 2;
+        } else {
+            f = 0;
+            var i = pos - 256;
+            while (i > -64) {
+                if (_drx_window(a, i) != 0) { f = 1; }
+                i = i - 64;
+            }
+        }
+    }
+    if (a.apx == 1 && x == (_DRX_TOP ^ -1) && y == -1 && z == -1) { f = 2; }
+    return (m, a.exp + pos, f);
+}
+
+# (-1)^neg * m * 2^e for 0 <= m <= 2^53, where the result needs no rounding.
+#must_use
+fn _drx_pack(neg, m, e): f64 {
+    var b = m;
+    if (m >= _DRX_HIDDEN) {
+        if (m == 2 * _DRX_HIDDEN) {
+            m = _DRX_HIDDEN;
+            e = e + 1;
+        }
+        if (e > 971) {
+            b = _DRX_INF_BITS;
+        } else {
+            b = ((e + 1075) << 52) | (m & _DRX_FRAC);
+        }
+    }
+    return _drx_from_bits(b | (neg << 63));
+}
+
+# The binary64 number nearest to a, ties to even. An approximate number within 2^-190 of the middle of two is on it.
+#must_use
+fn _drx_out(a: *DrX): f64 {
+    if (a.cls == _DRX_ZERO) { return 0.0; }
+    if (a.cls == _DRX_NAN) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (a.cls == _DRX_INF) { return _drx_from_bits(_DRX_INF_BITS | (a.neg << 63)); }
+    var m, e, f = _drx_split(a);
+    if (f == 1 || (f != -1 && (m & 1) == 1)) { m = m + 1; }
+    return _drx_pack(a.neg, m, e);
+}
+
+# The binary64 number nearest to n / d. With n and d exact, a quotient near the middle of two is settled by them.
+#must_use
+fn _drx_quot(w, n: *DrX, d: *DrX): f64 {
+    var q: *DrX = _drx_div(w, n, d);
+    if (q.cls != _DRX_FINITE || n.apx == 1 || d.apx == 1) { return _drx_out(q); }
+    var m, e, f = _drx_split(q);
+    if (f == 2) {
+        var mid = _drx_mul(w, _drx_word(w, 0, 2 * m + 1, e - 1), _drx_abs(w, d));
+        f = _drx_cmp(w, _drx_abs(w, n), mid);
+    }
+    if (f == 1 || (f == 0 && (m & 1) == 1)) { m = m + 1; }
+    return _drx_pack(q.neg, m, e);
+}
+
+# The binary64 number nearest to the square root of n / d, for d > 0.
+#must_use
+fn _drx_root(w, n: *DrX, d: *DrX): f64 {
+    var q: *DrX = _drx_sqrt(w, _drx_div(w, n, d));
+    if (q.cls != _DRX_FINITE || n.apx == 1 || d.apx == 1) { return _drx_out(q); }
+    var m, e, f = _drx_split(q);
+    if (f == 2) {
+        var mid = _drx_mul(w, _drx_sqr(w, _drx_word(w, 0, 2 * m + 1, e - 1)), d);
+        f = _drx_cmp(w, n, mid);
+    }
+    if (f == 1 || (f == 0 && (m & 1) == 1)) { m = m + 1; }
+    return _drx_pack(0, m, e);
+}
+
+# To 384 bits ----------------------------------------------------------------------------------------------------------
+
+# 1 / a, for a finite a that is not 0.
+fn _drx_inv(w, a: *DrX): *DrX {
+    var mark = _drx_mark(w);
+    var k = _drx_mag(a);
+    var b: *DrX = _drx_copy(w, a, 0, -k);           # 1 <= b < 2, cut to what an approximate number holds
+    if (b.cls != _DRX_FINITE) { return b; }
+    b.apx = 1;
+    b = _drx_take(w, b);
+    var one = _drx_i(w, 1);
+    # Each step doubles the good bits: 51, 102, 204, 408.
+    var y = _drx_f(w, 1.0 / _drx_lead(b));
+    var i = 0;
+    while (i < 3) {
+        y = _drx_add(w, y, _drx_mul(w, y, _drx_sub(w, one, _drx_mul(w, b, y))));
+        i = i + 1;
+    }
+    y = _drx_copy(w, y, a.neg, -k);
+    return _drx_keep(w, mark, y);
+}
+
+# a / b, by IEEE 754's rules for 0 and the infinities, but that 0 has no sign.
+fn _drx_div(w, a: *DrX, b: *DrX): *DrX {
+    if (a.cls == _DRX_NAN || b.cls == _DRX_NAN) { return _drx_full(w); }
+    if (a.cls == b.cls && a.cls != _DRX_FINITE) { return _drx_full(w); }
+    if (a.cls == _DRX_ZERO || b.cls == _DRX_INF) { return _drx_special(w, _DRX_ZERO, 0); }
+    if (a.cls == _DRX_INF || b.cls == _DRX_ZERO) { return _drx_special(w, _DRX_INF, a.neg ^ b.neg); }
+    var mark = _drx_mark(w);
+    var q: *DrX = _drx_mul(w, a, _drx_inv(w, b));
+    if (q.cls == _DRX_FINITE) { q.apx = 1; }
+    return _drx_keep(w, mark, q);
+}
+
+# a / n for an integer n.
+fn _drx_divi(w, a: *DrX, n): *DrX {
+    var mark = _drx_mark(w);
+    var q = _drx_div(w, a, _drx_i(w, n));
+    return _drx_keep(w, mark, q);
+}
+
+# The square root of a; a NaN below 0.
+fn _drx_sqrt(w, a: *DrX): *DrX {
+    if (a.cls == _DRX_ZERO) { return a; }
+    if (a.cls == _DRX_NAN || a.neg == 1) { return _drx_full(w); }
+    if (a.cls == _DRX_INF) { return a; }
+    var mark = _drx_mark(w);
+    var k = _drx_mag(a) >>> 1;
+    var b: *DrX = _drx_copy(w, a, 0, -2 * k);       # 1 <= b < 4
+    if (b.cls != _DRX_FINITE) { return b; }
+    b.apx = 1;
+    b = _drx_take(w, b);
+    var x: f64 = _drx_lead(b);
+    if (_drx_mag(b) == 1) { x = x * 2.0; }
+    var one = _drx_i(w, 1);
+    # y -> 1 / sqrt(b), each step doubling the good bits as in _drx_inv.
+    var y = _drx_f(w, 1.0 / f64_sqrt(x));
+    var i = 0;
+    while (i < 3) {
+        var e = _drx_sub(w, one, _drx_mul(w, b, _drx_sqr(w, y)));
+        y = _drx_add(w, y, _drx_scale(w, _drx_mul(w, y, e), -1));
+        i = i + 1;
+    }
+    y = _drx_scale(w, _drx_mul(w, b, y), k);
+    return _drx_keep(w, mark, y);
+}
+
+# Past this many binary orders of its argument an exponential is taken as 2^(+-2^41), which rounds to an infinity or 0.
+const _DRX_EXP_FAR = 40;
+
+# e^a.
+fn _drx_exp(w, a: *DrX): *DrX {
+    if (a.cls == _DRX_NAN) { return a; }
+    if (a.cls == _DRX_ZERO) { return _drx_i(w, 1); }
+    if (a.cls == _DRX_INF) {
+        if (a.neg == 1) { return _drx_special(w, _DRX_ZERO, 0); }
+        return a;
+    }
+    var mark = _drx_mark(w);
+    var mag = _drx_mag(a);
+    if (mag >= _DRX_EXP_FAR) {
+        var far: *DrX = _drx_word(w, 0, 1, (1 << 41) * (1 - 2 * a.neg));
+        if (far.cls == _DRX_FINITE) { far.apx = 1; }
+        return far;
+    }
+    # a = k ln 2 + r, |r| <= 0.35
+    var k = 0;
+    if (mag >= -2) {
+        var x: f64 = _drx_lead(a) * _drx_two(mag);
+        k = f64_to(x * 1.4426950408889634 + 0.5);
+        if (a.neg == 1) { k = -k; }
+    }
+    var r = a;
+    if (k != 0) { r = _drx_sub(w, a, _drx_muli(w, _drx_ln2(w), k)); }
+    # e^(r / 2^12) by its series to the 24th power, as an integer sum over 24!, then 12 squarings.
+    r = _drx_scale(w, r, -12);
+    var c = _drx_i(w, 1);
+    var t = c;
+    var i = 24;
+    while (i > 0) {
+        c = _drx_muli(w, c, i);
+        t = _drx_add(w, _drx_mul(w, t, r), c);
+        i = i - 1;
+    }
+    t = _drx_div(w, t, c);
+    i = 0;
+    while (i < 12) {
+        t = _drx_sqr(w, t);
+        i = i + 1;
+    }
+    t = _drx_scale(w, t, k);
+    return _drx_keep(w, mark, t);
+}
+
+# ln a: a NaN below 0, and minus infinity at 0.
+fn _drx_ln(w, a: *DrX): *DrX {
+    if (a.cls == _DRX_NAN) { return a; }
+    if (a.cls == _DRX_ZERO) { return _drx_special(w, _DRX_INF, 1); }
+    if (a.neg == 1) { return _drx_full(w); }
+    if (a.cls == _DRX_INF) { return a; }
+    var mark = _drx_mark(w);
+    # a = 2^k * x with 3/4 <= x < 3/2
+    var k = _drx_mag(a);
+    var lead: f64 = _drx_lead(a);
+    if (lead >= 1.5) {
+        k = k + 1;
+        lead = lead * 0.5;
+    }
+    var one = _drx_i(w, 1);
+    var x = _drx_scale(w, a, -k);
+    # ln x = y + 2 atanh(d / (2 + d)), where y is a binary64 number near ln x and 1 + d = x e^-y. Next to 1, y is 0.
+    var d: *DrX = _drx_sub(w, x, one);
+    if (d.cls == _DRX_ZERO) { return _drx_keep(w, mark, _drx_muli(w, _drx_ln2(w), k)); }
+    var y = 0;
+    if (_drx_mag(d) >= -30) {
+        y = _drx_f(w, _drx_from_bits(_f64_ln_polyfill(lead)));
+        d = _drx_sub(w, _drx_mul(w, x, _drx_exp(w, _drx_neg(w, y))), one);
+    }
+    # z (1 + u/3 + u^2/5 + .. + u^6/13) with u = z^2 < 2^-60, over 45045 = 5 * 7 * 9 * 11 * 13
+    var z = _drx_div(w, d, _drx_add(w, _drx_i(w, 2), d));
+    var u = _drx_sqr(w, z);
+    var t = _drx_i(w, 3465);
+    t = _drx_add(w, _drx_mul(w, t, u), _drx_i(w, 4095));
+    t = _drx_add(w, _drx_mul(w, t, u), _drx_i(w, 5005));
+    t = _drx_add(w, _drx_mul(w, t, u), _drx_i(w, 6435));
+    t = _drx_add(w, _drx_mul(w, t, u), _drx_i(w, 9009));
+    t = _drx_add(w, _drx_mul(w, t, u), _drx_i(w, 15015));
+    t = _drx_add(w, _drx_mul(w, t, u), _drx_i(w, 45045));
+    t = _drx_scale(w, _drx_divi(w, _drx_mul(w, t, z), 45045), 1);
+    if (y != 0) { t = _drx_add(w, y, t); }
+    if (k != 0) { t = _drx_add(w, t, _drx_muli(w, _drx_ln2(w), k)); }
+    return _drx_keep(w, mark, t);
+}
+
+# a^b for a >= 0: 1 when b is 0, 0^b is 0 for b > 0 and infinite for b < 0, and a NaN below 0.
+fn _drx_pow(w, a: *DrX, b: *DrX): *DrX {
+    if (b.cls == _DRX_ZERO) { return _drx_i(w, 1); }
+    if (a.cls == _DRX_ZERO && b.cls != _DRX_NAN) {
+        if (b.neg == 1) { return _drx_special(w, _DRX_INF, 0); }
+        return a;
+    }
+    var mark = _drx_mark(w);
+    var l: *DrX = _drx_ln(w, a);
+    if (l.cls == _DRX_ZERO && b.cls != _DRX_NAN) { return _drx_i(w, 1); }
+    return _drx_keep(w, mark, _drx_exp(w, _drx_mul(w, b, l)));
+}
+
+# a^(n/d) for whole n and d.
+fn _drx_powq(w, a, n, d): *DrX {
+    var mark = _drx_mark(w);
+    return _drx_keep(w, mark, _drx_pow(w, a, _drx_divi(w, _drx_i(w, n), d)));
+}
+
+# sin a and cos a; two NaNs for an infinity.
+fn _drx_sincos(w, a: *DrX): (i64, i64) {
+    if (a.cls >= _DRX_INF) { return (_drx_full(w), _drx_full(w)); }
+    if (a.cls == _DRX_ZERO) { return (_drx_special(w, _DRX_ZERO, 0), _drx_i(w, 1)); }
+    # a = q pi/2 + r, |r| < 0.79. Each pass takes 52 bits off q, and only its last two bits matter.
+    var r: *DrX = a;
+    var q = 0;
+    var passes = 0;
+    var mark = _drx_mark(w);
+    while (r.cls == _DRX_FINITE && _drx_mag(r) >= -1 && passes < 40) {
+        var mag = _drx_mag(r);
+        var e = 0;
+        var x: f64 = _drx_lead(r);                  # |r| = x 2^mag
+        if (mag > 40) {
+            e = mag - 40;
+            mag = 40;
+        }
+        var k = f64_to(x * _drx_two(mag) * 0.6366197723675814 + 0.5);
+        if (k == 0) { break; }
+        if (r.neg == 1) { k = -k; }
+        if (e == 0) { q = q + k; }
+        if (e == 1) { q = q + 2 * k; }
+        var half: *DrX = _drx_table(w, &_DRX_PI, _DRX_PI_LIMBS, _DRX_PI_EXP + 1);
+        if (half.cls != _DRX_FINITE) { return (half, half); }
+        half.apx = 0;                               # its error, below 2^-1590, is past what r keeps
+        r = _drx_sub(w, r, _drx_mul(w, half, _drx_word(w, k < 0, _drx_magnitude(k), e)));
+        r = _drx_keep(w, mark, r);
+        passes = passes + 1;
+    }
+    if (r.cls == _DRX_FINITE) {
+        r = _drx_copy(w, r, r.neg, 0);
+        r.apx = 1;
+        r = _drx_take(w, r);
+    }
+    # Both series at r / 2^8, over 34!, then 8 doublings of (sin, 1 - cos).
+    r = _drx_scale(w, r, -8);
+    var u = _drx_neg(w, _drx_sqr(w, r));
+    var c = _drx_i(w, 1);
+    var t = c;
+    var i = 32;
+    while (i >= 2) {                                # sin r = r (1 - r^2/3! + ..)
+        c = _drx_muli(w, c, i * (i + 1));
+        t = _drx_add(w, _drx_mul(w, t, u), c);
+        i = i - 2;
+    }
+    var s = _drx_mul(w, r, _drx_div(w, t, c));
+    c = _drx_i(w, 1);
+    t = c;
+    i = 34;
+    while (i >= 4) {                                # 1 - cos r = r^2/2 (1 - 2 r^2/4! + ..)
+        c = _drx_muli(w, c, i * (i - 1));
+        t = _drx_add(w, _drx_mul(w, t, u), c);
+        i = i - 2;
+    }
+    var v = _drx_scale(w, _drx_neg(w, _drx_mul(w, u, _drx_div(w, t, c))), -1);
+    var one = _drx_i(w, 1);
+    i = 0;
+    while (i < 8) {
+        var s2 = _drx_scale(w, _drx_mul(w, s, _drx_sub(w, one, v)), 1);
+        v = _drx_scale(w, _drx_sqr(w, s), 1);
+        s = s2;
+        i = i + 1;
+    }
+    var co = _drx_sub(w, one, v);
+    q = q & 3;
+    if (q == 1) { return (co, _drx_neg(w, s)); }
+    if (q == 2) { return (_drx_neg(w, s), _drx_neg(w, co)); }
+    if (q == 3) { return (_drx_neg(w, co), s); }
+    return (s, co);
+}
+
+# |k|.
+#must_use
+fn _drx_magnitude(k): i64 {
+    if (k < 0) { return -k; }
+    return k;
+}
+
+# Short forms ----------------------------------------------------------------------------------------------------------
+
+# a * x for a binary64 number x.
+fn _drx_mulf(w, a, x: f64): *DrX {
+    var mark = _drx_mark(w);
+    return _drx_keep(w, mark, _drx_mul(w, a, _drx_f(w, x)));
+}
+
+# x * y and x - y, exact.
+fn _drx_ff(w, x: f64, y: f64): *DrX { return _drx_mulf(w, _drx_f(w, x), y); }
+fn _drx_gap(w, x: f64, y: f64): *DrX {
+    var mark = _drx_mark(w);
+    return _drx_keep(w, mark, _drx_sub(w, _drx_f(w, x), _drx_f(w, y)));
+}
+
+# x^k for a whole k >= 1.
+fn _drx_powi(w, x: f64, k): *DrX {
+    var mark = _drx_mark(w);
+    var a = _drx_f(w, x);
+    var r = a;
+    while (k > 1) {
+        r = _drx_mul(w, r, a);
+        k = k - 1;
+    }
+    return _drx_keep(w, mark, r);
+}
+
+# a, cut to what an approximate number holds once it has outgrown _DRX_TRIM limbs: for a product of any length.
+const _DRX_TRIM = 32;
+fn _drx_trim(w, a: *DrX): *DrX {
+    if (a.cls != _DRX_FINITE || a.n <= _DRX_TRIM) { return a; }
+    var b: *DrX = _drx_copy(w, a, a.neg, 0);
+    if (b.cls != _DRX_FINITE) { return b; }
+    b.apx = 1;
+    return _drx_take(w, b);
+}
+
+# A number kept outside the workspace, for tables of them: `_DRX_CELL` slots hold any that has been cut to _DRX_LIMBS
+# limbs. A cell's address is a number like any other.
+const _DRX_CELL = 12;
+
+# The number at an address: a cell's, or one kept in a table.
+#must_use
+fn _drx_at(p): *DrX { return p; }
+
+# Puts a in the cell at `cell`, cut if it is longer. Nothing stays in the workspace.
+fn _drx_put(w, cell, a: *DrX): i64 {
+    var mark = _drx_mark(w);
+    var b: *DrX = a;
+    if (a.cls == _DRX_FINITE && a.n > _DRX_LIMBS) {
+        b = _drx_copy(w, a, a.neg, 0);
+        b.apx = 1;
+        b = _drx_take(w, b);
+    }
+    memcpy(cell, b, _DRX_HEAD + 8 * b.n);
+    store64(w, mark);
+    return 0;
+}
+
+# The published constant n / 10^d: a decimal is the number it is printed as, and not the binary64 number next to it.
+fn _drx_dec(w, n, d): *DrX {
+    var ten = 1;
+    while (d > 0) {
+        ten = ten * 10;
+        d = d - 1;
+    }
+    return _drx_divi(w, _drx_i(w, n), ten);
+}
+
+# One operation on two binary64 numbers. IEEE 754 already rounds it as this library's limit asks; what these add is the
+# one NaN and the zero without a sign, which every other result here has too.
+
+#must_use
+fn _drx_fmul(x: f64, y: f64): f64 {
+    var r: f64 = x * y;
+    if (r != r) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (x == 0.0 || y == 0.0) { return 0.0; }
+    return r;
+}
+
+#must_use
+fn _drx_fadd(x: f64, y: f64): f64 {
+    var r: f64 = x + y;
+    if (r != r) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (r == 0.0) { return 0.0; }
+    return r;
+}
+
+#must_use
+fn _drx_fsub(x: f64, y: f64): f64 {
+    var r: f64 = x - y;
+    if (r != r) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (r == 0.0) { return 0.0; }
+    return r;
+}
+
+#must_use
+fn _drx_fdiv(x: f64, y: f64): f64 {
+    var r: f64 = x / y;
+    if (r != r) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (x == 0.0 || f64_is_infinite(load64(&y)) == 1) { return 0.0; }
+    return r;
+}
+
+#must_use
+fn _drx_fsqrt(x: f64): f64 {
+    var r: f64 = f64_sqrt(x);
+    if (r != r) { return _drx_from_bits(_DRX_NAN_BITS); }
+    if (x == 0.0) { return 0.0; }
+    return r;
+}
+
+# Finding a root by the sign of a comparison ---------------------------------------------------------------------------
+
+# The binary64 numbers in order, numbered so that 0 is 0: number i, and for i = +-INF_BITS the power 2^1024 that a
+# finite one would be there.
+fn _drx_nth(w, i): *DrX {
+    var neg = i < 0;
+    var m = _drx_magnitude(i);
+    if (m == _DRX_INF_BITS) { return _drx_word(w, neg, 1, 1024); }
+    return _drx_f(w, _drx_from_bits(m | (neg << 63)));
+}
+
+# Whether the number t that `cmp` knows rounds to number i or above: `cmp(ctx, w, x)` is the sign of t - x for an exact
+# x, and may use `w` as it likes. A t in the middle of two numbers goes to the even one.
+fn _drx_reaches(w, cmp, ctx, i): i64 {
+    if (i <= -_DRX_INF_BITS) { return 1; }
+    if (i > _DRX_INF_BITS) { return 0; }
+    var mark = _drx_mark(w);
+    var mid = _drx_scale(w, _drx_add(w, _drx_nth(w, i - 1), _drx_nth(w, i)), -1);
+    var c = fncall3(cmp, ctx, w, mid);
+    store64(w, mark);
+    return c > 0 || (c == 0 && (i & 1) == 0);
+}
+
+# The longest step of the search below, which crosses the whole range in eight of them.
+const _DRX_STRIDE = 1 << 61;
+
+# The binary64 number nearest to the t that `cmp` knows, from a guess: the nearer, the sooner. Every comparison is
+# exact, so the answer does not depend on the guess.
+#must_use
+fn _drx_find(w, cmp, ctx, guess: f64): f64 {
+    var b = load64(&guess);
+    var i = b & (_DRX_TOP - 1);
+    if (i > _DRX_INF_BITS) { i = 0; }
+    if (b < 0) { i = -i; }
+    var low = 0;                              # t rounds to `low` or above, and below `high`
+    var high = 0;
+    var s = 1;
+    if (_drx_reaches(w, cmp, ctx, i) == 1) {
+        low = i;
+        high = i + 1;
+        while (_drx_reaches(w, cmp, ctx, high) == 1) {
+            low = high;
+            if (s < _DRX_STRIDE) { s = 2 * s; }
+            if (high < _DRX_INF_BITS - s) { high = high + s; } else { high = _DRX_INF_BITS + 1; }
+        }
+    } else {
+        high = i;
+        low = i - 1;
+        while (_drx_reaches(w, cmp, ctx, low) == 0) {
+            high = low;
+            if (s < _DRX_STRIDE) { s = 2 * s; }
+            if (low > s - _DRX_INF_BITS) { low = low - s; } else { low = -_DRX_INF_BITS; }
+        }
+    }
+    while (high - low > 1) {
+        var m = low + ((high - low) >> 1);
+        if (_drx_reaches(w, cmp, ctx, m) == 1) { low = m; } else { high = m; }
+    }
+    return _drx_from_bits(_drx_magnitude(low) | ((low < 0) << 63));
+}

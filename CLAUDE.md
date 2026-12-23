@@ -4,10 +4,19 @@
 
 **Dravya** (Sanskrit: द्रव्य — substance, matter) — Material science engine for AGNOS
 
-- **Type**: Flat library crate
+- **Type**: Flat library (Cyrius), ported from the Rust crate 1.2.1, which is frozen in `rust-old/`
 - **License**: GPL-3.0
-- **MSRV**: 1.100
-- **Version**: SemVer 1.2.1
+- **Toolchain**: pinned in `cyrius.cyml` (`[package].cyrius`)
+- **Version**: `VERSION` is the source of truth; the state of things is in `docs/development/state.md`
+
+## Accuracy (the goal of this library)
+
+- **One error limit for every function**: the exact value of the formula, rounded once (ADR 002). Never raise it
+- **Truth comes from exact mathematics and cited sources**, never from an implementation's output
+- **Results are identical on every target.** Slower is acceptable
+- Models documented as simplified stay as they are; better ones are listed in the roadmap
+- `rust-old/` says which features there are, not what their results are. Conflicts go in `docs/development/conflicts.md`,
+  with both values
 
 ## Consumers
 
@@ -18,7 +27,7 @@ impetus (collision materials), soorat (PBR from physical properties), kiran/josh
 ### P(-1): Scaffold Hardening (before any new features)
 0. Read roadmap, CHANGELOG, and open issues — know what was intended before auditing what was built
 1. Test + benchmark sweep
-2. Cleanliness check: fmt, clippy, audit, deny
+2. Cleanliness check: `scripts/gates.sh style`
 3. Baseline benchmarks (`./scripts/bench-history.sh`)
 4. Internal deep review — gaps, optimizations, security, logging/errors, docs
 5. External research — domain completeness, missing capabilities, best practices, world-class accuracy
@@ -30,7 +39,7 @@ impetus (collision materials), soorat (PBR from physical properties), kiran/josh
 ### Work Loop / Working Loop (continuous)
 
 1. Work phase — new features, roadmap items, bug fixes
-2. Cleanliness check: `cargo fmt --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo audit`, `cargo deny check`, `RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps`
+2. Cleanliness check: `cyrius distlib --all`, then `scripts/gates.sh` (truth, style, build, suites on three targets, fuzz)
 3. Test + benchmark additions for new code
 4. Run benchmarks (`./scripts/bench-history.sh`)
 5. Internal review — performance, memory, security, throughput, correctness
@@ -39,7 +48,7 @@ impetus (collision materials), soorat (PBR from physical properties), kiran/josh
 8. Run benchmarks again — prove the wins
 9. If review heavy → return to step 5
 10. Documentation — update CHANGELOG, roadmap, docs
-11. Version check — VERSION, Cargo.toml, recipe all in sync
+11. Version check — VERSION (cyrius.cyml reads it), CHANGELOG, `dist/` all in sync
 12. Return to step 1
 
 ### Task Sizing
@@ -57,14 +66,15 @@ impetus (collision materials), soorat (PBR from physical properties), kiran/josh
 
 ### Key Principles
 - Never skip benchmarks
-- Own the stack (hisab types)
+- Own the stack: the core needs the Cyrius standard library only
 - Material property values must be accurate (verified against engineering handbooks)
-- `#[non_exhaustive]` on enums, `#[must_use]` on pure fns, `#[inline]` on hot paths
+- Enums only grow at the end, `#must_use` on pure fns, no `src/` file includes another
 
 ## DO NOT
 - Commit/push — user handles git
 - NEVER use `gh` CLI
-- No unwrap/panic in library code
+- No abort in library code: return a `DRAVYA_ERR_*` code
+- Do not edit `rust-old/`, `lib/`, `dist/` or `src/xconst.cyr` by hand
 
 ## Documentation Structure
 

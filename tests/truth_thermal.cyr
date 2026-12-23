@@ -1,0 +1,109 @@
+# truth_thermal.cyr — which function each name of tests/golden/thermal.txt stands for.
+
+# A material of the four numbers at `at`: E, nu, the yield strength and alpha.
+fn _solid(at, m: *DravyaMaterial): i64 {
+    dravya_material_steel(m);
+    m.youngs_modulus = load64(at);
+    m.poisson_ratio = load64(at + 8);
+    m.yield_strength = load64(at + 16);
+    m.thermal_expansion = load64(at + 24);
+    return 0;
+}
+
+fn _call_held(at, n, out): i64 {
+    var m: DravyaMaterial;
+    var s: DravyaStress;
+    _solid(at, &m);
+    var k = 0;
+    while (k < 3) {
+        dravya_constrained_thermal_stress_with(&m, load64(at + 40), k, &s);
+        memcpy(out + 24 * k, &s, 24);
+        k = k + 1;
+    }
+    return 9;
+}
+
+fn _call_mechanical(at, n, out): i64 {
+    var m: DravyaMaterial;
+    _solid(at + 48, &m);
+    dravya_mechanical_strain(at, &m, load64(at + 80), out);
+    dravya_thermal_strain_tensor(&m, load64(at + 80), out + 48);
+    return 12;
+}
+
+fn _call_most(at, n, out): i64 {
+    var m: DravyaMaterial;
+    _solid(at, &m);
+    var k = 0;
+    while (k < 3) {
+        var x: f64 = dravya_max_thermal_delta_t_with(&m, k);
+        store64(out + 8 * k, load64(&x));
+        k = k + 1;
+    }
+    return 3;
+}
+
+fn _grid_of(g: *UsGrid1D, temps, n): i64 {
+    var bc: UsBoundaryCondition;
+    us_boundary_insulated(&bc);
+    var t, v = us_grid1d_new(g, n, 1.0, 0.00001, 300.0, &bc, &bc);
+    var i = 0;
+    while (i < n) {
+        vec_set(g.nodes, i, load64(temps + 8 * i));
+        i = i + 1;
+    }
+    return is_ok(t);
+}
+
+fn _call_grid(at, n, out): i64 {
+    var m: DravyaMaterial;
+    var g: UsGrid1D;
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    _solid(at, &m);
+    if (_grid_of(&g, at + 40, n - 5) == 0) { return 0; }
+    store64(out, dravya_find_thermal_yield_1d(&m, &g, load64(at + 32)));
+    if (dravya_stress_from_thermal_grid_1d(&m, &g, load64(at + 32), &b) != DRAVYA_ERR_NONE) { return 0; }
+    var i = 0;
+    while (i < b.len) {
+        store64(out + 8 + 8 * i, load64(b.ptr + 48 * i));
+        i = i + 1;
+    }
+    dravya_buf_drop(&b);
+    return n - 4;
+}
+
+# The history is one step a stress, of one node.
+fn _call_fatigue(at, n, out): i64 {
+    var h: DravyaBuf;
+    dravya_buf_init(&h, 0);
+    var i = 2;
+    while (i < n) {
+        var s: DravyaThermalStep;
+        memset(&s, 0, sizeof(DravyaThermalStep));
+        var e = _dravya_buf_append(_dravya_list(&s, 2), at + 8 * i, 1, 8);
+        e = e | _dravya_buf_append(&h, &s, 1, sizeof(DravyaThermalStep));
+        if (e != DRAVYA_ERR_NONE) { return 0; }
+        i = i + 1;
+    }
+    var e2 = dravya_thermal_fatigue_damage(&h, 0, load64(at), load64(at + 8), out);
+    dravya_thermal_history_drop(&h);
+    return e2 == DRAVYA_ERR_NONE;
+}
+
+fn _call_time(at, n, out): i64 {
+    var x: f64 = _dravya_steps_time(load64(at), load64(at + 8));
+    store64(out, load64(&x));
+    return 1;
+}
+
+fn thermal_find(name): i64 {
+    _find_open(name);
+    _find("constrained_thermal_stress", &_call_held, 0);
+    _find("mechanical_strain", &_call_mechanical, 0);
+    _find("max_thermal_delta_t", &_call_most, 0);
+    _find("grid_1d", &_call_grid, 0);
+    _find("thermal_fatigue_damage", &_call_fatigue, 0);
+    _find("steps_time", &_call_time, 0);
+    return _find_call;
+}

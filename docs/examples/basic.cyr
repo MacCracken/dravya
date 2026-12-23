@@ -1,0 +1,47 @@
+# basic.cyr — a steel bar in tension, its moduli and a cantilever: 1.2.1's examples/basic.rs.
+#
+#   cyrius build docs/examples/basic.cyr build/basic && ./build/basic
+#
+# It prints basic.expected.
+
+include "dist/dravya.cyr"
+
+# Prints a C string.
+fn put(s: cstring): i64 { return print(s, strlen(s)); }
+
+# Prints `label`, x with `places` decimals, and `unit` at the end of the line.
+fn say(label: cstring, x: f64, places, unit: cstring): i64 {
+    var text[400];
+    put(label);
+    print(&text, fmt_float_fixed_buf(load64(&x), &text, places));
+    return println(unit);
+}
+
+fn main() {
+    alloc_init();
+    var steel: DravyaMaterial;
+    if (dravya_material_steel(&steel) != DRAVYA_ERR_NONE) { return 1; }
+    say("Steel: E = ", steel.youngs_modulus / 1000000000.0, 0, " GPa");
+    say("Yield strength: ", steel.yield_strength / 1000000.0, 0, " MPa");
+
+    # A bar pulled with 150 MPa.
+    var s: DravyaStress;
+    dravya_stress_uniaxial(&s, 150000000.0);
+    println("Applied: 150 MPa in tension");
+    say("Von Mises: ", dravya_stress_von_mises(&s) / 1000000.0, 1, " MPa");
+    say("Safety factor: ", dravya_safety_factor(&s, steel.yield_strength), 2, "");
+
+    # Its elastic moduli.
+    say("Bulk modulus: ", dravya_material_bulk_modulus(&steel) / 1000000000.0, 1, " GPa");
+    say("Shear modulus: ", dravya_material_shear_modulus(&steel) / 1000000000.0, 1, " GPa");
+
+    # A cantilever 1 m long, 100 mm wide and 10 mm high, with 1 kN at its end.
+    var i: f64 = dravya_moment_of_inertia_rect(0.1, 0.01);
+    var sag: f64 = dravya_cantilever_deflection(1000.0, 1.0, steel.youngs_modulus, i);
+    say("Cantilever deflection: ", sag * 1000.0, 4, " mm");
+    dravya_material_drop(&steel);
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

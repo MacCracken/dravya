@@ -1,0 +1,240 @@
+# truth_metals.cyr — which function each name of tests/golden/metals.txt stands for.
+
+fn _call_presets(at, n, out): i64 {
+    var m: DravyaMaterial;
+    var make: i64[13];
+    make[0] = &dravya_material_steel;
+    make[1] = &dravya_material_aluminum;
+    make[2] = &dravya_material_copper;
+    make[3] = &dravya_material_titanium;
+    make[4] = &dravya_material_glass;
+    make[5] = &dravya_material_rubber;
+    make[6] = &dravya_material_concrete;
+    make[7] = &dravya_material_wood_oak;
+    make[8] = &dravya_material_carbon_fiber;
+    make[9] = &dravya_material_stainless_steel_304;
+    make[10] = &dravya_material_cast_iron;
+    make[11] = &dravya_material_brass;
+    make[12] = &dravya_material_hdpe;
+    fncall1(make[load64(at)], &m);
+    memcpy(out, &m + offsetof(DravyaMaterial, youngs_modulus), 48);
+    return 6;
+}
+
+fn _put(out, x: f64): i64 { store64(out, load64(&x)); return 1; }
+
+fn _call_thermal_stress(at, n, out): i64 {
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    m.youngs_modulus = load64(at);
+    m.thermal_expansion = load64(at + 8);
+    return _put(out, dravya_material_thermal_stress(&m, load64(at + 16)));
+}
+
+fn _call_at_temperature(at, n, out): i64 {
+    var m: DravyaMaterial[2];
+    var t: f64[2];
+    var table: DravyaTempMaterial;
+    var here: DravyaMaterial;
+    var first: *DravyaMaterial = &m;
+    var second: *DravyaMaterial = &m + sizeof(DravyaMaterial);
+    dravya_material_steel(first);
+    dravya_material_steel(second);
+    t[0] = load64(at + 16);                              # the later point first: the table sorts them
+    t[1] = load64(at);
+    first.youngs_modulus = load64(at + 24);
+    second.youngs_modulus = load64(at + 8);
+    if (dravya_temp_material_new(&table, "table", &t, &m, 2, 0) != DRAVYA_ERR_NONE) { return 0; }
+    dravya_temp_material_at(&table, load64(at + 32), &here);
+    var k = _put(out, here.youngs_modulus);
+    dravya_temp_material_drop(&table);
+    return k;
+}
+
+fn _call_matrix(at, n, out): i64 { fncall3(_find_fp, load64(at), load64(at + 8), out); return 36; }
+fn _call_matrix_of(at, n, out): i64 { fncall2(_find_fp, at, out); return 36; }
+
+fn _call_hooke(at, n, out): i64 {
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    m.youngs_modulus = load64(at);
+    m.poisson_ratio = load64(at + 8);
+    fncall3(_find_fp, &m, at + 16, out);
+    return 6;
+}
+
+fn _call_epp(at, n, out): i64 {
+    var stress, yields = dravya_elastic_perfectly_plastic(load64(at), load64(at + 8), load64(at + 16));
+    _put(out, stress);
+    store64(out + 8, yields);
+    return 2;
+}
+
+fn _call_bilinear(at, n, out): i64 {
+    var stress, plastic, yields = dravya_bilinear_hardening(load64(at), load64(at + 8), load64(at + 16),
+      load64(at + 24));
+    _put(out, stress);
+    _put(out + 8, plastic);
+    store64(out + 16, yields);
+    return 3;
+}
+
+fn _call_ramberg(at, n, out): i64 {
+    if (dravya_ramberg_osgood_stress(load64(at), load64(at + 8), load64(at + 16), load64(at + 24), out, 0) != 0) {
+        return 0;
+    }
+    return 1;
+}
+
+fn _call_isotropic(at, n, out): i64 {
+    var s: DravyaIsotropicHardening;
+    _put(out, dravya_isotropic_hardening_apply_uniaxial(at, load64(at + 32), load64(at + 40), &s));
+    memcpy(out + 8, &s, 32);
+    return 5;
+}
+fn _call_kinematic(at, n, out): i64 {
+    var s: DravyaKinematicHardening;
+    _put(out, dravya_kinematic_hardening_apply_uniaxial(at, load64(at + 32), load64(at + 40), &s));
+    memcpy(out + 8, &s, 32);
+    return 5;
+}
+fn _call_combined(at, n, out): i64 {
+    var s: DravyaCombinedHardening;
+    _put(out, dravya_combined_hardening_apply_uniaxial(at, load64(at + 48), load64(at + 56), &s));
+    memcpy(out + 8, &s, 48);
+    return 7;
+}
+fn _call_first(at, n, out): i64 { store64(out, fncall1(_find_fp, at)); return 1; }
+
+fn _call_jc_presets(at, n, out): i64 {
+    if (load64(at) == 0) { dravya_johnson_cook_copper(out); }
+    if (load64(at) == 1) { dravya_johnson_cook_steel_4340(out); }
+    if (load64(at) == 2) { dravya_johnson_cook_titanium_ti6al4v(out); }
+    return 8;
+}
+fn _call_jc(at, n, out): i64 {
+    return _put(out, dravya_johnson_cook_flow_stress(at, load64(at + 64), load64(at + 72), load64(at + 80)));
+}
+
+fn _call_rubber(at, n, out): i64 { fncall3(_find_fp, out, load64(at), load64(at + 8)); return 2; }
+fn _call_stretch(at, n, out): i64 { store64(out, fncall2(_find_fp, at, load64(at + 16))); return 1; }
+fn _call_energy(at, n, out): i64 {
+    return _put(out, dravya_neo_hookean_strain_energy(at, load64(at + 16), load64(at + 24)));
+}
+
+fn _call_miner(at, n, out): i64 { return _put(out, dravya_miners_rule(at, n / 2)); }
+fn _call_amplitude(at, n, out): i64 {
+    var a, m = dravya_stress_amplitude_mean(load64(at), load64(at + 8));
+    _put(out, a);
+    _put(out + 8, m);
+    return 2;
+}
+fn _call_marin(at, n, out): i64 { return _put(out, dravya_marin_corrected_endurance(load64(at), at + 8, n - 1)); }
+
+# A function that appends to a buffer: of f64s, or of cycles.
+fn _call_list(at, n, out): i64 {
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    if (fncall3(_find_fp, at, n, &b) != DRAVYA_ERR_NONE) { return -1; }
+    var words = b.len;
+    if (_find_fp != &dravya_extract_turning_points) { words = 3 * b.len; }
+    if (words > 0) { memcpy(out, b.ptr, 8 * words); }
+    dravya_buf_drop(&b);
+    return words;
+}
+
+fn _call_sn(at, n, out): i64 {
+    store64(out + 8, 0);
+    store64(out, dravya_sn_interpolate(at + 8, (n - 1) / 2, load64(at), out + 8));
+    return 2;
+}
+fn _call_neuber(at, n, out): i64 {
+    if (dravya_neuber_ramberg_osgood(load64(at), load64(at + 8), load64(at + 16), load64(at + 24), load64(at + 32), out,
+        out + 8, 0) != DRAVYA_ERR_NONE) { return 0; }
+    return 2;
+}
+fn _call_minerals(at, n, out): i64 { return _put(out, dravya_mineral_fractions_to_density(at, at + 4 * n, n / 2)); }
+
+fn metals_find(name): i64 {
+    _find_open(name);
+    _find("material_presets", &_call_presets, 0);
+    _find("material_thermal_stress", &_call_thermal_stress, 0);
+    _find("material_at_temperature", &_call_at_temperature, 0);
+    _find("stiffness_matrix", &_call_matrix, &dravya_stiffness_matrix);
+    _find("compliance_matrix", &_call_matrix, &dravya_compliance_matrix);
+    _find("orthotropic_stiffness_matrix", &_call_matrix_of, &dravya_orthotropic_stiffness_matrix);
+    _find("stress_from_strain_3d", &_call_hooke, &dravya_stress_from_strain_3d);
+    _find("strain_from_stress_3d", &_call_hooke, &dravya_strain_from_stress_3d);
+    _find("elastic_perfectly_plastic", &_call_epp, 0);
+    _find("bilinear_hardening", &_call_bilinear, 0);
+    _find("ramberg_osgood_stress", &_call_ramberg, 0);
+    _find("isotropic_hardening_apply_uniaxial", &_call_isotropic, 0);
+    _find("kinematic_hardening_apply_uniaxial", &_call_kinematic, 0);
+    _find("combined_hardening_apply_uniaxial", &_call_combined, 0);
+    _find("isotropic_hardening_current_yield", &_call_first, &dravya_isotropic_hardening_current_yield);
+    _find("combined_hardening_current_yield", &_call_first, &dravya_combined_hardening_current_yield);
+    _find("johnson_cook_presets", &_call_jc_presets, 0);
+    _find("johnson_cook_flow_stress", &_call_jc, 0);
+    _find("neo_hookean_from_moduli", &_call_rubber, &dravya_neo_hookean_from_moduli);
+    _find("neo_hookean_from_elastic", &_call_rubber, &dravya_neo_hookean_from_elastic);
+    _find("neo_hookean_uniaxial_stress", &_call_stretch, &dravya_neo_hookean_uniaxial_stress);
+    _find("neo_hookean_uniaxial_tangent", &_call_stretch, &dravya_neo_hookean_uniaxial_tangent);
+    _find("neo_hookean_strain_energy", &_call_energy, 0);
+    _find("miners_rule", &_call_miner, 0);
+    _find("stress_amplitude_mean", &_call_amplitude, 0);
+    _find("marin_corrected_endurance", &_call_marin, 0);
+    _find("extract_turning_points", &_call_list, &dravya_extract_turning_points);
+    _find("rainflow_count", &_call_list, &dravya_rainflow_count);
+    _find("rainflow_count_periodic", &_call_list, &dravya_rainflow_count_periodic);
+    _find("sn_interpolate", &_call_sn, 0);
+    _find("neuber_ramberg_osgood", &_call_neuber, 0);
+    _find("mineral_fractions_to_density", &_call_minerals, 0);
+    var p = &_call_plain;
+    _find("ramberg_osgood_strain", p, &dravya_ramberg_osgood_strain);
+    _find("basquin_cycles", p, &dravya_basquin_cycles);
+    _find("basquin_cycles_reversals", p, &dravya_basquin_cycles_reversals);
+    _find("endurance_limit_estimate", p, &dravya_endurance_limit_estimate);
+    _find("goodman_correction", p, &dravya_goodman_correction);
+    _find("gerber_correction", p, &dravya_gerber_correction);
+    _find("soderberg_correction", p, &dravya_soderberg_correction);
+    _find("stress_ratio", p, &dravya_stress_ratio);
+    _find("coffin_manson_strain", p, &dravya_coffin_manson_strain);
+    _find("coffin_manson_transition_life", p, &dravya_coffin_manson_transition_life);
+    _find("marin_surface_factor", p, &dravya_marin_surface_factor);
+    _find("marin_size_factor", p, &dravya_marin_size_factor);
+    _find("marin_reliability_factor", p, &dravya_marin_reliability_factor);
+    _find("neuber_product", p, &dravya_neuber_product);
+    _find("ki_center_crack_infinite", p, &dravya_ki_center_crack_infinite);
+    _find("ki_center_crack_finite", p, &dravya_ki_center_crack_finite);
+    _find("ki_edge_crack", p, &dravya_ki_edge_crack);
+    _find("ki_penny_crack", p, &dravya_ki_penny_crack);
+    _find("ki_crack_at_hole", p, &dravya_ki_crack_at_hole);
+    _find("critical_crack_length", p, &dravya_critical_crack_length);
+    _find("fracture_stress", p, &dravya_fracture_stress);
+    _find("kic_from_energy_release", p, &dravya_kic_from_energy_release);
+    _find("paris_law_rate", p, &dravya_paris_law_rate);
+    _find("paris_law_life", p, &dravya_paris_law_life);
+    _find("j_integral_from_sifs", p, &dravya_j_integral_from_sifs);
+    _find("j_integral_mode_i", &_call_j, 0);
+    _find("k_from_j_integral", &_call_kj, 0);
+    _find("bone_density_to_youngs_modulus", p, &dravya_bone_density_to_youngs_modulus);
+    _find("bone_density_to_yield_strength", p, &dravya_bone_density_to_yield_strength);
+    _find("bone_safety_factor", p, &dravya_bone_safety_factor);
+    _find("muscle_force_to_tendon_stress", p, &dravya_muscle_force_to_tendon_stress);
+    _find("collision_to_contact_stress", p, &dravya_collision_to_contact_stress);
+    _find("velocity_to_strain_rate", p, &dravya_velocity_to_strain_rate);
+    _find("impact_to_fracture_volume", p, &dravya_impact_to_fracture_volume);
+    _find("temperature_to_thermal_strain", p, &dravya_temperature_to_thermal_strain);
+    _find("e_field_to_piezo_stress", p, &dravya_e_field_to_piezo_stress);
+    _find("tendon_strain_to_force", p, &dravya_tendon_strain_to_force);
+    _find("thermal_gradient_to_stress", p, &dravya_thermal_gradient_to_stress);
+    _find("magnetic_to_magnetostrictive_strain", p, &dravya_magnetic_to_magnetostrictive_strain);
+    _find("grain_size_to_toughness_scale", p, &dravya_grain_size_to_toughness_scale);
+    return _find_call;
+}
+
+# Rows shared with the toughness function have the modulus first, or last.
+fn _call_j(at, n, out): i64 { return _put(out, dravya_j_integral_mode_i(load64(at), load64(at + 16), load64(at + 8))); }
+fn _call_kj(at, n, out): i64 {
+    return _put(out, dravya_k_from_j_integral(load64(at + 16), load64(at), load64(at + 8)));
+}

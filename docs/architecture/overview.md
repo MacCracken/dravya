@@ -1,37 +1,58 @@
-# Dravya Architecture
+# Architecture
+
+A flat library. No source file includes another; `[lib] modules` in `cyrius.cyml` is the order.
 
 ```
-dravya
-├── material.rs       — 13 engineering material presets, validated constructor, temperature-dependent interpolation
-├── stress.rs         — Symmetric stress tensor, von Mises, principals (closed-form), invariants (I1/I2/I3/J2), deviatoric, arithmetic
-├── strain.rs         — Engineering/true strain, volumetric, deviatoric, effective strain, arithmetic
-├── elastic.rs        — Hooke's law, bulk/shear modulus, Lamé, reverse conversions, plane stress/strain
-├── yield_criteria.rs — von Mises/Tresca yield, safety factors, Drucker-Prager
-├── beam.rs           — Deflection (point/UDL/fixed), bending/shear/torsion stress, Euler buckling, section properties
-├── composite.rs      — Lamina stiffness (Q, Q-bar), CLT ABD matrix and ply stresses, max stress/strain, Tsai-Hill/Tsai-Wu/Hashin, progressive failure
-├── constitutive.rs   — Stiffness/compliance matrices, EPP, bilinear, Ramberg-Osgood, hardening, Johnson-Cook, Neo-Hookean, orthotropic
-├── fracture.rs       — Stress intensity factors (modes I/II/III), fracture toughness, J-integral, Paris law crack growth
-├── fatigue.rs        — Basquin, Miner, endurance limit, Marin, Goodman/Gerber/Soderberg, Coffin-Manson, Neuber, rainflow
-├── thermal.rs        — Ushma coupling: thermal strain/stress (uniaxial/biaxial/triaxial constraint), grid/network bridging, transient stress (feature: thermal)
-├── bridge.rs         — Primitive-value bridges for sharira, impetus, ushma, bijli, khanij
-├── integration/
-│   └── soorat.rs     — Visualization data for soorat rendering (feature: soorat-compat)
-├── error.rs          — DravyaError enum, Result alias
-└── logging.rs        — Optional tracing subscriber init (feature: logging)
+xconst.cyr        pi, ln 2 and the edge crack factor, to more digits than are needed (generated)
+xreal.cyr         the arithmetic under every result: exact integers, one rounding at the end
+owned.cyr         buffers and text that belong to a record
+error.cyr         error codes, and the record that says more
+logging.cyr       warnings (with -D DRAVYA_LOGGING)
+json.cyr          reading and writing records
+
+elastic.cyr       Hooke's law, the moduli and their conversions
+stress.cyr        the stress tensor: invariants, principal stresses, von Mises
+strain.cyr        the strain tensor; engineering and true strain
+yield.cyr         von Mises, Tresca, Drucker-Prager
+beam.cyr          deflection, bending, shear, torsion, buckling, sections
+material.cyr      13 materials, and tables over temperature
+constitutive.cyr  stiffness, plasticity, Johnson-Cook, neo-Hookean, orthotropic solids
+fatigue.cyr       Basquin, Miner, mean stress, Marin, Coffin-Manson, Neuber, rainflow
+fracture.cyr      stress intensity, toughness, J, Paris
+bridge.cyr        plain-number bridges to sharira, impetus, ushma, bijli and khanij
+composite.cyr     laminas, laminate theory, failure criteria, progressive failure
+soorat.cyr        fields for soorat to draw
+
+thermal.cyr       the bridge to ushma's grids and networks: a bundle of its own
 ```
 
-## Dependencies
+## How a result is made
 
-- **hisab** (`num` feature) — matrix inverse (ABD), Newton-Raphson (Ramberg-Osgood, Neuber), EPSILON_F64 constant
-- **ushma** (optional, `material` + `numerical` features) — thermal grids and networks for the `thermal` module
-- **serde** — serialization for Material, TempDependentMaterial (validated on deserialize), StressTensor, StrainTensor
-- **thiserror** — error derive
-- **tracing** — structured logging events
+1. A function takes binary64 numbers and opens a workspace, an array on its own frame.
+2. It writes its formula with `_drx_*` operations. Sums and products are exact; quotients, roots and transcendental functions
+   carry at least 384 bits.
+3. `_drx_out` or `_drx_quot` rounds once. That is the only rounding.
+
+So a formula must be written **whole**: a function that calls a public one and goes on computing with its result would round
+twice. Shared parts are private functions that return a number of the workspace.
+
+No allocation, no global state, no failure path: a full workspace gives NaN and never writes past its end.
+
+## How it is proved
+
+```
+scripts/truth/   formulas and sources -> exact rationals and intervals -> rows of arguments and results
+                 (Python, standard library, never calls dravya)
+tests/*.tcyr     each row, to the bit, on x86_64, aarch64 and Windows
+```
+
+The rows are generated into `tests/golden/`, which is not committed; `scripts/truth/digests.txt`, which is, pins them.
+`scripts/conflicts/` replays the same rows through the Rust crate and writes [conflicts.md](../development/conflicts.md).
 
 ## Consumers
 
-- **impetus** — collision materials, wave speeds
-- **soorat** — PBR from physical properties
-- **kiran/joshua** — destructible environments (Drucker-Prager for brittle materials)
-- **ushma** — thermal expansion coupling
-- **sharira** — bone/tendon biomechanics via `bridge`
+- **impetus**: collision materials, wave speeds
+- **soorat**: rendering from physical properties
+- **kiran/joshua**: destructible environments
+- **ushma**: thermal expansion
+- **sharira**: bone and tendon
