@@ -2,9 +2,10 @@
 # --bounds`.
 #
 # The proved rows (ADR 002) say what the results are; this says that nothing else happens: every call returns, a finite
-# argument never gives a NaN (which is also what a workspace that was too small would give), a NaN is always the one
-# NaN, and nothing is written past a result's end.
+# argument never gives a NaN where the formula has a value, a NaN is always the one NaN, no workspace is ever full, and
+# nothing is written past a result's end.
 
+#define DRAVYA_COUNT_FULL
 include "src/xconst.cyr"
 include "src/xreal.cyr"
 include "src/owned.cyr"
@@ -24,48 +25,7 @@ include "src/bridge.cyr"
 include "src/composite.cyr"
 include "src/soorat.cyr"
 
-var state = 0x2545F4914F6CDD1D;
-var bad = 0;
-
-# The next 64 pseudo-random bits (xorshift64*).
-fn roll(): i64 {
-    state = state ^ (state >> 12);
-    state = state ^ (state << 25);
-    state = state ^ (state >> 27);
-    return state * 0x2545F4914F6CDD1D;
-}
-
-# A number from 0 to n - 1.
-fn below(n): i64 { return (roll() >> 1) % n; }
-
-# Counts a property that does not hold, and names it.
-fn want(ok, what: cstring, whose: cstring): i64 {
-    if (ok == 1) { return 0; }
-    bad = bad + 1;
-    if (bad <= 40) {
-        print(whose, strlen(whose));
-        print(": ", 2);
-        println(what);
-    }
-    return 0;
-}
-
-var EDGES: i64[12] = { 0, 1 << 63, 1, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x7FEFFFFFFFFFFFFF, 0x3FF0000000000000,
-    0xBFF0000000000000,
-    0x3FE0000000000000, 0x3FEFFFFFFFFFFFFF, 0x4000000000000000, 0xFFEFFFFFFFFFFFFF };
-
-# The bits of a finite binary64: of any size, near 1, of an engineer's size, or one at an edge.
-fn finite(): i64 {
-    var b = roll();
-    var kind = below(8);
-    if (kind == 0) { return EDGES[below(12)]; }
-    if (kind == 1) { b = (b & 0x800FFFFFFFFFFFFF) | ((983 + below(80)) << 52); }
-    if (kind >= 2 && kind < 6) { b = (b & 0x000FFFFFFFFFFFFF) | ((1000 + below(60)) << 52); }
-    if (((b >> 52) & 2047) == 2047) { b = b ^ (1 << 62); }
-    return b;
-}
-
-fn is_nan(b): i64 { return (b & 0x7FFFFFFFFFFFFFFF) > 0x7FF0000000000000; }
+include "tests/dice.cyr"
 
 # f of the first n words at a, which are an f64 each.
 fn call(f, a, n): i64 {
@@ -117,12 +77,16 @@ fn tensor(name: cstring, f): i64 {
         while (k < 6) { a[k] = finite(); k = k + 1; }
         var y = fncall1(f, &a);
         want(is_nan(y) == 0, "NaN from numbers", name);
+        a[below(6)] = _DRX_INF_BITS | (roll() & (1 << 63));
+        y = fncall1(f, &a);
+        want(is_nan(y) == 0 || y == _DRX_NAN_BITS, "another NaN", name);
+        a[below(6)] = 0x7FF0000000000001 ^ (roll() & 0x800FFFFFFFFFFFFF);
+        y = fncall1(f, &a);
+        want(is_nan(y) == 0 || y == _DRX_NAN_BITS, "another NaN", name);
         round = round + 1;
     }
     return 0;
 }
-
-const FENCE = 0x5A5A1234A5A54321;
 
 # Calls `f` with `n` finite numbers at its first argument and an array for `cells` numbers at its second, or with the
 # numbers themselves when there are two or three.
@@ -319,6 +283,7 @@ fn main() {
     array_of("stress_principal_stresses", &dravya_stress_principal_stresses, 6, 0, 3, 300);
     laminate(100);
     signals(2000);
+    want(_drx_full_count == 0, "was full", "a workspace");
     if (bad > 0) {
         print_num(bad);
         println(" properties do not hold");

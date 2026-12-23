@@ -118,6 +118,10 @@ def tensors(n, after=lambda rng, s: []):
         yield give(250e6, 0, 0, 0, 0, 0)
         yield give(2, 2, 2, 1, 1, 1)                               # eigenvalues 4, 1, 1
         yield give(1, 5e-324, 0, 0, 0, 0)
+        yield give(1e9, 0, 0, 1e-170, 0, 0)                        # a principal stress that underflows, below 0
+        yield give(-1e9, 0, 0, 1e-170, 0, 0)
+        yield give(0, 0, 0, -0.0, -0.0, -0.0)
+        yield give(-0.0, -0.0, -0.0, 1, -0.0, 0)
         yield give(0, 0, 0, 1e-20, 2e-20, 3e-20)
     return rows
 
@@ -139,7 +143,8 @@ def i1(s): return R(s[0]) + R(s[1]) + R(s[2])
 def _(*s): return [i1(s) / 3]
 
 
-@truth("stress_i1", tensors(20))
+# the last: above the middle of two numbers, by a bit far below
+@truth("stress_i1", lambda rng: [*tensors(20)(rng), [1.0, 2.0 ** -53, 2.0 ** -300, 0.0, 0.0, 0.0]])
 def _(*s): return [i1(s)]
 
 
@@ -168,7 +173,7 @@ def _(*s): return [X.sqrt(Q(2, 3) * j2(s))]
 
 
 @truth("stress_deviatoric", tensors(20))
-def _(*s): return list(dev(*s[:3])) + [x for x in s[3:]]
+def _(*s): return list(dev(*s[:3])) + [R(x) for x in s[3:]]
 
 
 @truth("stress_principal_stresses", tensors(30))
@@ -198,30 +203,45 @@ def _(*s): return [R(s[i]) * R(s[6]) for i in range(6)]
 # -- yield -------------------------------------------------------------------------------------------------------------
 
 def strength(rng, s):
-    """A yield strength: far from the stress, or within a few units of its von Mises or Tresca value, or exactly there."""
+    """A yield strength: far from the stress, or within a few units of its von Mises or Tresca value, or exactly there;
+    now and then a NaN or an infinity."""
+    if rng.random() < 0.05:
+        return [rng.choice((math.nan, inf, -inf))]
     k = rng.randrange(6)
     if k == 0:
         return [near(rng, 1e6, 1e10)]
     if k == 1:
         return [rng.choice((0.0, -5.0))]
-    big = X.sqrt(3 * j2(s)) if k < 4 else roots.spread(s)
+    big = X.sqrt(3 * j2(s))
+    if k >= 4:
+        try:
+            big = roots.spread(s)
+        except X.Unsure:
+            pass
     return [step(X.float_of(X.round_q(big.lo)), rng.randrange(-1, 2))]
 
 
 @truth("von_mises_check", tensors(40, strength))
-def _(*s): return [s[6] <= 0 or 3 * j2(s) >= R(s[6]) ** 2]
+def _(*s): return [s[6] <= 0 or abs(s[6]) < inf and 3 * j2(s) >= R(s[6]) ** 2]
 
 
 @truth("tresca_check", tensors(40, strength))
-def _(*s): return [s[6] <= 0 or roots.spread(s[:6]) >= R(s[6])]
+def _(*s): return [s[6] <= 0 or abs(s[6]) < inf and roots.spread(s[:6]) >= R(s[6])]
+
+
+def factor(s, stress):
+    """No shear at all is safe; an infinite strength keeps its sign."""
+    if j2(s).sign() == 0:
+        return [inf]
+    return [s[6] if abs(s[6]) == inf else R(s[6]) / stress]
 
 
 @truth("safety_factor", tensors(30, strength))
-def _(*s): return [R(s[6]) / X.sqrt(3 * j2(s)) if j2(s).sign() else inf]
+def _(*s): return factor(s, X.sqrt(3 * j2(s)))
 
 
 @truth("safety_factor_tresca", tensors(30, strength))
-def _(*s): return [R(s[6]) / roots.spread(s[:6]) if j2(s).sign() else inf]
+def _(*s): return factor(s, roots.spread(s[:6]) if j2(s).sign() else 0)
 
 
 def cone(rng, s):
@@ -237,7 +257,8 @@ def _(*s): return [X.sqrt(j2(s)) + R(s[6]) * i1(s) >= R(s[7])]
 def soils(rng):
     for i in range(60):
         yield [rng.uniform(-1.5, 1.5), near(rng, 1e2, 1e6)]
-    for x in ((0.0, 1e4), (math.pi / 6, 5e4), (math.pi / 2, 1e4), (0.3, 0.0), (1e-200, 1.0), (1e10, 1.0)):
+    for x in ((0.0, 1e4), (math.pi / 6, 5e4), (math.pi / 2, 1e4), (0.3, 0.0), (1e-200, 1.0), (1e10, 1.0),
+              (2.5e12, 1.0), (3e12, 1.0), (3000000000001.0, 1.0), (3000000000002.0, 1.0)):
         yield list(x)
 
 
@@ -255,7 +276,7 @@ def _(*s): return [i1(s)]
 
 
 @truth("strain_deviatoric", tensors(10))
-def _(*s): return list(dev(*s[:3])) + [x for x in s[3:]]
+def _(*s): return list(dev(*s[:3])) + [R(x) for x in s[3:]]
 
 
 @truth("strain_effective", tensors(30))
@@ -272,7 +293,7 @@ def lengths(rng):
         yield [a, step(a, rng.randrange(-50, 50))]
         yield [a, a * (1 + near(rng, 1e-15, 1e-2))]
         yield [abs(wide(rng)), abs(wide(rng))]
-    for x in ((1.0, 1.0), (100.0, 100.1), (1e-13, 2e-13), (5e-324, 1.7976931348623157e308), (0.0, 1.0), (-1.0, 2.0), (2.0, -1.0), (1.0, 2.0)):
+    for x in ((3.0, 3.0), (0.1, 0.1), (5e-324, 5e-324), (1.7976931348623157e308,) * 2, (1.0, 1.0), (100.0, 100.1), (1e-13, 2e-13), (5e-324, 1.7976931348623157e308), (0.0, 1.0), (-1.0, 2.0), (2.0, -1.0), (1.0, 2.0)):
         yield list(x)
 
 
@@ -316,3 +337,5 @@ truth("polar_moment_circle", spans(1))(lambda r: [X.pi() * R(r) ** 4 / 2])
 truth("polar_moment_hollow_circle", spans(2))(lambda r, q: [X.pi() / 2 * (R(r) ** 4 - R(q) ** 4)])
 truth("section_modulus_rect", spans(2))(lambda b, h: [R(b) * R(h) ** 2 / 6])
 truth("section_modulus_circle", spans(1))(lambda r: [X.pi() * R(r) ** 3 / 4])
+
+nans(used={x: (0, 1, 2) for x in ("stress_hydrostatic", "stress_i1", "strain_volumetric")})

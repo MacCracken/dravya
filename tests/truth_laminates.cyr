@@ -25,6 +25,13 @@ fn _call_index(at, n, out): i64 {
 }
 fn _call_wu(at, n, out): i64 { return _give(out, dravya_tsai_wu_failure_index_custom(at, at + 24, load64(at + 96))); }
 fn _call_hashin(at, n, out): i64 { dravya_hashin_failure_with_alpha(at, at + 24, load64(at + 96), out); return 4; }
+fn _call_verdicts(at, n, out): i64 {
+    _give(out, dravya_hashin_fiber_index(at));
+    _give(out + 8, dravya_hashin_matrix_index(at));
+    _give(out + 16, dravya_hashin_max_index(at));
+    store64(out + 24, dravya_hashin_is_failed(at));
+    return 4;
+}
 fn _call_strains(at, n, out): i64 {
     return _give(out, dravya_max_strain_failure_index(load64(at), load64(at + 8), load64(at + 16), at + 24));
 }
@@ -34,8 +41,8 @@ fn _call_turn(at, n, out): i64 {
 }
 fn _call_progress(at, n, out): i64 {
     var r: DravyaProgressiveFailureResult;
-    var count = (n - 6) / 11;
-    if (dravya_progressive_failure(at + 48, count, at, at + 24, load64(at + 40), &r) != DRAVYA_ERR_NONE) { return 0; }
+    var count = (n - 8) / 11;
+    if (dravya_progressive_failure(at + 64, count, at, at + 24, load64(at + 56), &r) != DRAVYA_ERR_NONE) { return 0; }
     store64(out, r.iterations);
     store64(out + 8, r.converged);
     store64(out + 16, r.collapsed);
@@ -44,11 +51,11 @@ fn _call_progress(at, n, out): i64 {
     while (k < count) {
         store64(out + 8 * k, load8(r.fiber_failed.ptr + k));
         store64(out + 8 * (count + k), load8(r.matrix_failed.ptr + k));
-        memcpy(out + 8 * (2 * count + 3 * k), r.plies.ptr + 88 * k, 24);
+        memcpy(out + 8 * (2 * count + 4 * k), r.plies.ptr + 88 * k, 32);
         k = k + 1;
     }
     dravya_progressive_failure_result_drop(&r);
-    return 3 + 5 * count;
+    return 3 + 6 * count;
 }
 
 fn laminates_find(name): i64 {
@@ -65,6 +72,7 @@ fn laminates_find(name): i64 {
     _find("tsai_wu_failure_index", &_call_index, &dravya_tsai_wu_failure_index);
     _find("tsai_wu_failure_index_custom", &_call_wu, 0);
     _find("hashin_failure_with_alpha", &_call_hashin, 0);
+    _find("hashin_verdicts", &_call_verdicts, 0);
     _find("max_strain_failure_index", &_call_strains, 0);
     _find("transform_stress_to_material", &_call_turn, 0);
     _find("progressive_failure", &_call_progress, 0);

@@ -3,10 +3,37 @@
 # `e` is Young's modulus and `nu` Poisson's ratio, `k` the bulk and `g` the shear modulus. Where a formula divides by 0,
 # the plain function returns 0.0 and warns, and the `try` one returns DRAVYA_ERR_DIVISION_BY_ZERO. Only a divisor that
 # is exactly 0 is one: 1.2.1 took any below 1e-12 for it (ADR 003).
+#
+# In every module a NaN comes before such an answer: a function that returns a number returns a NaN when a number that
+# its formula takes is one, whatever the others are. Where a function does otherwise, its comment says so.
 
-# n / d, or 0.0 and the warning when d is 0.
-fn _dravya_ratio(w, n, d: *DrX, what: cstring): f64 {
-    if (d.cls == _DRX_ZERO) { return _dravya_warn(what, 0.0, 0.0); }
+# `x`, a function's answer where its formula has none, or a NaN when one of its arguments is one.
+#must_use
+fn _dravya_answer(x: f64, a: f64, b: f64, c: f64): f64 {
+    if (a != a || b != b || c != c) { return _drx_from_bits(_DRX_NAN_BITS); }
+    return x;
+}
+
+# The same for the `n` arguments at `p`.
+#must_use
+fn _dravya_answer_in(x: f64, p: *f64, n): f64 {
+    var i = 0;
+    while (i < n) {
+        x = _dravya_answer(x, p[i], 0.0, 0.0);
+        i = i + 1;
+    }
+    return x;
+}
+
+# `x` with the warning, or without it for a NaN: the text says what `x` is where no argument is one.
+fn _dravya_fallback(x: f64, what: cstring, p: f64, q: f64): f64 {
+    if (x == x) { _dravya_warn(what, p, q); }
+    return x;
+}
+
+# n / d, or 0.0 and the warning when d is 0; a NaN for one.
+fn _dravya_ratio(w, n: *DrX, d: *DrX, what: cstring): f64 {
+    if (d.cls == _DRX_ZERO && n.cls != _DRX_NAN) { return _dravya_warn(what, 0.0, 0.0); }
     return _drx_quot(w, n, d);
 }
 
@@ -55,7 +82,10 @@ fn dravya_lame_lambda(e: f64, nu: f64): f64 {
 # Strain of a stress, Hooke's law the other way: epsilon = sigma / E.
 #must_use
 fn dravya_strain_from_stress(e: f64, stress: f64): f64 {
-    if (e == 0.0) { return _dravya_warn("elastic: strain_from_stress: zero modulus, returning 0.0", 0.0, 0.0); }
+    if (e == 0.0) {
+        return _dravya_fallback(_dravya_answer(0.0, stress, 0.0, 0.0),
+          "elastic: strain_from_stress: zero modulus, returning 0.0", 0.0, 0.0);
+    }
     return _drx_fdiv(stress, e);
 }
 
@@ -118,6 +148,7 @@ fn dravya_p_wave_modulus(e: f64, nu: f64): f64 { return dravya_plane_strain_modu
 # Poisson's ratio from Young's and the shear modulus: nu = E / (2 G) - 1.
 #must_use
 fn dravya_poisson_from_youngs_shear(e: f64, g: f64): f64 {
+    if (f64_is_infinite(load64(&g)) == 1) { return _drx_fsub(_drx_fdiv(e, g), 1.0); }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
     var d = _drx_scale(&w, _drx_f(&w, g), 1);

@@ -1,0 +1,55 @@
+# dice.cyr — what the fuzz harnesses share: random numbers of every size, and counting what does not hold.
+
+var state = 0x2545F4914F6CDD1D;
+var bad = 0;
+
+# The next 64 pseudo-random bits (xorshift64*).
+fn roll(): i64 {
+    state = state ^ (state >> 12);
+    state = state ^ (state << 25);
+    state = state ^ (state >> 27);
+    return state * 0x2545F4914F6CDD1D;
+}
+
+# A number from 0 to n - 1.
+fn below(n): i64 { return (roll() >> 1) % n; }
+
+var last_what: cstring = 0;
+var last_whose: cstring = 0;
+
+# Counts a property that does not hold, and names it when it is not the one named last.
+fn want(ok, what: cstring, whose: cstring): i64 {
+    if (ok == 1) { return 0; }
+    bad = bad + 1;
+    if (what != last_what || whose != last_whose) {
+        last_what = what;
+        last_whose = whose;
+        print(whose, strlen(whose));
+        print(": ", 2);
+        println(what);
+    }
+    return 0;
+}
+
+var EDGES: i64[12] = { 0, 1 << 63, 1, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x7FEFFFFFFFFFFFFF, 0x3FF0000000000000,
+    0xBFF0000000000000,
+    0x3FE0000000000000, 0x3FEFFFFFFFFFFFFF, 0x4000000000000000, 0xFFEFFFFFFFFFFFFF };
+
+var extreme = 0;                                   # 1: half of the numbers are at an edge
+
+# The bits of a finite binary64: of any size, near 1, of an engineer's size, or one at an edge.
+fn finite(): i64 {
+    var b = roll();
+    var kind = below(8);
+    if (extreme == 1 && below(2) == 0) { kind = 0; }
+    if (kind == 0) { return EDGES[below(12)]; }
+    if (kind == 1) { b = (b & 0x800FFFFFFFFFFFFF) | ((983 + below(80)) << 52); }
+    if (kind >= 2 && kind < 6) { b = (b & 0x000FFFFFFFFFFFFF) | ((1000 + below(60)) << 52); }
+    if (((b >> 52) & 2047) == 2047) { b = b ^ (1 << 62); }
+    return b;
+}
+
+fn is_nan(b): i64 { return (b & 0x7FFFFFFFFFFFFFFF) > 0x7FF0000000000000; }
+
+# What a cell holds before a result is put there.
+const FENCE = 0x5A5A1234A5A54321;

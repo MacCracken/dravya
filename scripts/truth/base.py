@@ -46,11 +46,46 @@ def truth(name, rows):
     return put
 
 
+def nans(own=(), used={}):
+    """The rule for a NaN, for every function registered so far that gives one number: an argument that is one makes the
+    result one, also where another argument has an answer of its own, such as 0.0 for a zero divisor. It adds rows for
+    that: a few of the function's rows, the hand-made ones at their end among them, with a NaN for each argument in turn.
+    `used` names the arguments that count where some of a record's do not, and `own` the functions whose laws say what a
+    NaN gives."""
+    for k, (name, f, rows) in enumerate(CASES):
+        first = X.prove(lambda: next((r for r in rows(random.Random(name)) if r and all(abs(x) < inf for x in r)), None))
+        if name in own or first is None:
+            continue
+        out = X.prove(f, *first)
+        if len(out) != 1 or isinstance(out[0], int):
+            continue
+
+        def law(*a, f=f, at=used.get(name)):
+            return [math.nan] if any(a[i] != a[i] for i in at or range(len(a))) else f(*a)
+
+        def more(rng, rows=rows, at=used.get(name)):
+            given = list(rows(rng))
+            yield from given
+            for r in given[:2] + given[-12:]:
+                for i in (at or range(len(r)))[:8]:
+                    yield r[:i] + [math.nan] + r[i + 1:]
+        CASES[k] = (name, law, more)
+        LAWS[name] = law
+
+
 # -- arguments ---------------------------------------------------------------------------------------------------------
 
 def near(rng, lo, hi):
-    """A number of a full 53 bits between lo and hi, evenly spread in its logarithm."""
-    return math.exp(rng.uniform(math.log(lo), math.log(hi)))
+    """A number of a full 53 bits between lo and hi, spread over their binary orders of magnitude. math.exp and math.log
+    are not used, here or for any other argument: their last bits differ from one C library to the next, and with them the
+    digests would."""
+    if hi <= 4 * lo:
+        return min(lo + (hi - lo) * rng.random(), hi)
+    least, most = math.frexp(lo)[1], math.frexp(hi)[1]
+    while True:
+        x = math.ldexp(rng.getrandbits(53) | 1 << 52, rng.randint(least, most) - 53)
+        if lo <= x <= hi:
+            return x
 
 
 def signed(rng, x):

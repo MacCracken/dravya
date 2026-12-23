@@ -1,7 +1,8 @@
 # constitutive.cyr — how stress follows strain: Hooke's law in three dimensions, plasticity with and without
 # hardening, Ramberg-Osgood, Johnson-Cook, the neo-Hookean solid and orthotropic stiffness.
 #
-# Six components are in the order xx, yy, zz, xy, yz, xz (Voigt's), with engineering shear strains, twice the tensor's.
+# Six components are in the order xx, yy, zz, xy, yz, xz, with engineering shear strains, twice the tensor's. It is not
+# Voigt's order, which is xx, yy, zz, yz, xz, xy.
 # A 6x6 matrix is 36 f64s, row by row.
 
 # Hooke's law in three dimensions --------------------------------------------------------------------------------------
@@ -23,9 +24,10 @@ fn _dravya_voigt(out: *f64, a: f64, b: f64, c: f64): i64 {
     return 0;
 }
 
-# Whether nu lies between -1 and 0.5, where an isotropic solid resists every deformation. If not, it warns.
-fn _dravya_nu_allowed(nu: f64): i64 {
-    if (nu > -1.0 && nu < 0.5) { return 1; }
+# Whether nu lies between -1 and 0.5, where an isotropic solid resists every deformation, or E or nu is a NaN, and so
+# will be the result. If not, it warns.
+fn _dravya_nu_allowed(e: f64, nu: f64): i64 {
+    if ((nu > -1.0 && nu < 0.5) || e != e || nu != nu) { return 1; }
     _dravya_warn("constitutive: inadmissible nu={}, need -1 < nu < 0.5, returning zeros", nu, 0.0);
     return 0;
 }
@@ -33,7 +35,7 @@ fn _dravya_nu_allowed(nu: f64): i64 {
 # The isotropic stiffness matrix C, sigma = C epsilon, into 36 f64s: lambda + 2 mu on the normal diagonal, lambda off
 # it, mu on the shear diagonal. All zeros, with a warning, for a nu outside (-1, 0.5).
 fn dravya_stiffness_matrix(e: f64, nu: f64, out: *f64): i64 {
-    if (_dravya_nu_allowed(nu) == 0) { return _dravya_voigt(out, 0.0, 0.0, 0.0); }
+    if (_dravya_nu_allowed(e, nu) == 0) { return _dravya_voigt(out, 0.0, 0.0, 0.0); }
     return _dravya_voigt(out, dravya_plane_strain_modulus(e, nu), dravya_lame_lambda(e, nu),
       dravya_shear_modulus(e, nu));
 }
@@ -41,7 +43,10 @@ fn dravya_stiffness_matrix(e: f64, nu: f64, out: *f64): i64 {
 # The isotropic compliance matrix S, epsilon = S sigma, into 36 f64s: 1 / E on the normal diagonal, -nu / E off it, 1 /
 # G on the shear diagonal. All zeros for a zero modulus.
 fn dravya_compliance_matrix(e: f64, nu: f64, out: *f64): i64 {
-    if (e == 0.0) { return _dravya_voigt(out, 0.0, 0.0, 0.0); }
+    if (e == 0.0) {
+        var none: f64 = _dravya_answer(0.0, nu, 0.0, 0.0);
+        return _dravya_voigt(out, none, none, none);
+    }
     return _dravya_voigt(out, _drx_fdiv(1.0, e), _drx_fdiv(-nu, e), _dravya_shear_strain(e, nu, 1.0));
 }
 
@@ -81,7 +86,11 @@ fn _dravya_normal_strain(e: f64, nu: f64, x: f64, y: f64, z: f64): f64 {
 fn dravya_stress_from_strain_3d(m: *DravyaMaterial, strain: *DravyaStrain, out: *DravyaStress): i64 {
     var e: f64 = m.youngs_modulus;
     var nu: f64 = m.poisson_ratio;
-    if (_dravya_nu_allowed(nu) == 0) { return dravya_stress_zero(out); }
+    if (nu <= -1.0 || nu >= 0.5) {
+        var none: f64 = _dravya_answer(_dravya_answer_in(0.0, strain, 6), e, 0.0, 0.0);
+        if (none == none) { _dravya_nu_allowed(e, nu); }
+        return dravya_stress_new(out, none, none, none, none, none, none);
+    }
     var x: f64 = strain.xx;
     var y: f64 = strain.yy;
     var z: f64 = strain.zz;
@@ -95,7 +104,10 @@ fn dravya_stress_from_strain_3d(m: *DravyaMaterial, strain: *DravyaStrain, out: 
 fn dravya_strain_from_stress_3d(m: *DravyaMaterial, stress: *DravyaStress, out: *DravyaStrain): i64 {
     var e: f64 = m.youngs_modulus;
     var nu: f64 = m.poisson_ratio;
-    if (e == 0.0) { return dravya_strain_zero(out); }
+    if (e == 0.0) {
+        var none: f64 = _dravya_answer(_dravya_answer_in(0.0, stress, 6), nu, 0.0, 0.0);
+        return dravya_strain_new(out, none, none, none, none, none, none);
+    }
     var x: f64 = stress.xx;
     var y: f64 = stress.yy;
     var z: f64 = stress.zz;
@@ -115,21 +127,22 @@ fn _dravya_with_sign(x: f64, like: f64): f64 {
     return x;
 }
 
-# |E strain| - yield, exact.
-fn _dravya_overstress(w, e: f64, yield_strength: f64, strain: f64): *DrX {
-    return _drx_sub(w, _drx_abs(w, _drx_ff(w, e, strain)), _drx_f(w, yield_strength));
+# Whether |E strain| is past the yield strength, decided exactly.
+#must_use
+fn _dravya_past_yield(w, e: f64, yield_strength: f64, strain: f64): i64 {
+    return _drx_cmp(w, _drx_abs(w, _drx_ff(w, e, strain)), _drx_f(w, yield_strength)) == 1;
 }
 
 # Stress of a strain in an elastic, perfectly plastic bar, and whether it yields: E epsilon to the yield strength, and
-# then that with the strain's sign.
+# then that with the strain's sign. At the yield strength itself it does not yield yet. A NaN and 0 when E epsilon or
+# the yield strength is a NaN.
 #must_use
 fn dravya_elastic_perfectly_plastic(e: f64, yield_strength: f64, strain: f64): (f64, i64) {
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
-    var over = _dravya_overstress(&w, e, yield_strength, strain);
-    var stress: f64 = _drx_fmul(e, strain);
-    if (stress != stress || yield_strength != yield_strength || _drx_sign(over) <= 0) { return (stress, 0); }
-    stress = _dravya_with_sign(yield_strength, stress);
+    var stress: f64 = _dravya_answer(_drx_fmul(e, strain), yield_strength, 0.0, 0.0);
+    if (_dravya_past_yield(&w, e, yield_strength, strain) == 0) { return (stress, 0); }
+    if (yield_strength == 0.0) { stress = 0.0; } else { stress = _dravya_with_sign(yield_strength, stress); }
     return (stress, 1);
 }
 
@@ -141,34 +154,26 @@ fn dravya_elastic_perfectly_plastic_material(m: *DravyaMaterial, strain: f64): (
 }
 
 # Stress and plastic strain of a strain in a bar with two slopes, and whether it yields: E to the yield strength, and
-# then `tangent`, 0 for perfect plasticity and usually E / 100 to E / 10 for metals. All 0 for a zero modulus.
+# then `tangent`, 0 for perfect plasticity and usually E / 100 to E / 10 for metals. All 0 for a zero modulus. Two NaNs
+# and 0 when E epsilon or the yield strength is a NaN.
 #
 #     sigma = +-(sigma_y (E - E_t) + E_t E |epsilon|) / E,    epsilon_p = +-(E |epsilon| - sigma_y)(E - E_t) / E^2
 #must_use
 fn dravya_bilinear_hardening(e: f64, yield_strength: f64, tangent: f64, strain: f64): (f64, f64, i64) {
-    var stress: f64 = 0.0;
-    var plastic: f64 = 0.0;
-    if (e == 0.0) { return (stress, plastic, 0); }
+    var stress: f64 = _dravya_answer(_drx_fmul(e, strain), yield_strength, 0.0, 0.0);
+    var plastic: f64 = _dravya_answer(0.0, stress, 0.0, 0.0);
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
-    stress = _drx_fmul(e, strain);
-    if (stress != stress || yield_strength != yield_strength
-      || _drx_sign(_dravya_overstress(&w, e, yield_strength, strain)) <= 0) { return (stress, plastic, 0); }
+    if (e == 0.0 || _dravya_past_yield(&w, e, yield_strength, strain) == 0) { return (stress, plastic, 0); }
     var full = _drx_ff(&w, e, f64_abs(strain));
     var bend = _drx_gap(&w, e, tangent);
     var n = _drx_add(&w, _drx_mulf(&w, bend, yield_strength), _drx_mulf(&w, full, tangent));
-    stress = _dravya_signed(_drx_quot(&w, n, _drx_f(&w, e)), strain);
+    if (strain < 0.0) { n = _drx_neg(&w, n); }
+    stress = _drx_quot(&w, n, _drx_f(&w, e));
     n = _drx_mul(&w, _drx_sub(&w, full, _drx_f(&w, yield_strength)), bend);
-    plastic = _dravya_signed(_drx_quot(&w, n, _drx_powi(&w, e, 2)), strain);
+    if (strain < 0.0) { n = _drx_neg(&w, n); }
+    plastic = _drx_quot(&w, n, _drx_powi(&w, e, 2));
     return (stress, plastic, 1);
-}
-
-# x with its sign turned for a negative `like`, and 0 as it is.
-#must_use
-#pure
-fn _dravya_signed(x: f64, like: f64): f64 {
-    if (x == 0.0) { return 0.0; }
-    return _dravya_with_sign(x, like);
 }
 
 # Ramberg-Osgood -------------------------------------------------------------------------------------------------------
@@ -186,10 +191,12 @@ fn _dravya_plastic(w, x, k: f64, n: f64): *DrX {
 # 0.0 for an E that is not positive, and sigma / E alone for such a K, both with a warning.
 #must_use
 fn dravya_ramberg_osgood_strain(e: f64, k: f64, n: f64, stress: f64): f64 {
-    if (e != e || e <= 0.0) {
-        return _dravya_warn("constitutive: ramberg_osgood_strain: non-positive E={}, returning 0.0", e, 0.0);
+    var none: f64 = _dravya_answer(_dravya_answer(0.0, e, k, n), stress, 0.0, 0.0);
+    if (e <= 0.0) {
+        return _dravya_fallback(none, "constitutive: ramberg_osgood_strain: non-positive E={}, returning 0.0", e, 0.0);
     }
-    if (k != k || k <= 0.0) {
+    if (none != none) { return none; }
+    if (k <= 0.0) {
         _dravya_warn("constitutive: ramberg_osgood_strain: non-positive K={}, elastic strain only", k, 0.0);
         return _drx_fdiv(stress, e);
     }
@@ -197,16 +204,20 @@ fn dravya_ramberg_osgood_strain(e: f64, k: f64, n: f64, stress: f64): f64 {
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
     var s = _drx_f(&w, f64_abs(stress));
-    var strain: f64 = _drx_out(_drx_add(&w, _drx_div(&w, s, _drx_f(&w, e)), _dravya_plastic(&w, s, k, n)));
-    return _dravya_with_sign(strain, stress);
+    var strain: *DrX = _drx_add(&w, _drx_div(&w, s, _drx_f(&w, e)), _dravya_plastic(&w, s, k, n));
+    if (strain.cls == _DRX_ZERO) { return 0.0; }                    # for an infinite E: an exact 0 has no sign
+    return _dravya_with_sign(_drx_out(strain), stress);
 }
 
-# For the stress below, of `ctx`: E, K, n and |epsilon| as f64s. The sign of the stress less x.
+# For the stress below, of `ctx`: E, K, n and |epsilon| as f64s. The sign of the stress less x, as that of
+# E |epsilon| - x - E (x / K)^n: the exact terms are taken together first, so that the plastic one counts however small
+# it is, and so does x.
 fn _dravya_ramberg_cmp(ctx, w, x): i64 {
     if (_drx_sign(x) <= 0) { return 1; }
-    var a = _drx_div(w, x, _drx_f(w, load64(ctx)));
-    a = _drx_add(w, a, _dravya_plastic(w, x, load64(ctx + 8), load64(ctx + 16)));
-    return _drx_cmp(w, _drx_f(w, load64(ctx + 24)), a);
+    var all = _drx_ff(w, load64(ctx), load64(ctx + 24));
+    var a = _drx_mulf(w, _dravya_plastic(w, x, load64(ctx + 8), load64(ctx + 16)), load64(ctx));
+    if (_drx_cmp(w, all, a) <= 0) { return -1; }
+    return _drx_cmp(w, _drx_sub(w, all, x), a);
 }
 
 # Stress of a strain in a Ramberg-Osgood material, into `out`: the sigma with epsilon = sigma / E + (sigma / K)^n. `n`
@@ -265,8 +276,10 @@ fn _dravya_ramberg_guess(e: f64, k: f64, n: f64, y: f64): f64 {
 # the one-dimensional return mapping: with the trial stress T = E (epsilon - epsilon_p) and x = T - alpha, the bar stays
 # elastic while |x| <= Y; past that, d = (|x| - Y) / (E + H + C) of plastic strain, with x's sign, brings it back.
 #
-# H and C are plastic moduli, slopes over plastic strain and not over total strain: for a tangent modulus E_t,
-# H = E E_t / (E - E_t).
+# H and C are plastic moduli, slopes over plastic strain and not over total strain: for a tangent modulus E_t, H = E E_t
+# / (E - E_t). They are usually 0 or above. A negative sum is softening, and means something only while E + H + C is
+# above 0 and Y is not below 0. For E + H + C <= 0 there is no return: the trial stress comes back, with a warning, and
+# the state stays as it was.
 
 # Isotropic hardening: the yield stress grows with all plastic strain, Y = initial_yield + H * accumulated.
 struct DravyaIsotropicHardening {
@@ -292,12 +305,17 @@ fn _dravya_return(s: *DravyaCombinedHardening, e: f64, strain: f64): f64 {
     _drx_open(&w, _DRX_SPACE_BIG);
     var trial = _drx_mulf(&w, _drx_gap(&w, strain, s.plastic_strain), e);
     var x: *DrX = _drx_sub(&w, trial, _drx_f(&w, s.back_stress));
+    var size = _drx_abs(&w, x);
     var y = _drx_add(&w, _drx_f(&w, s.initial_yield), _drx_ff(&w, s.iso_modulus, s.accumulated_plastic_strain));
-    var over: *DrX = _drx_sub(&w, _drx_abs(&w, x), y);
-    if (_drx_sign(over) <= 0) { return _drx_out(trial); }
-    var d = _drx_add(&w, _drx_add(&w, _drx_f(&w, e), _drx_f(&w, s.iso_modulus)), _drx_f(&w, s.kin_modulus));
-    if (_drx_sign(d) == 0) {
-        _dravya_warn("constitutive: hardening: E + H = 0, returning the trial stress", 0.0, 0.0);
+    if (_drx_cmp(&w, size, y) <= 0) { return _drx_out(trial); }
+    var over: *DrX = _drx_sub(&w, size, y);
+    var d: *DrX = _drx_add(&w, _drx_add(&w, _drx_f(&w, e), _drx_f(&w, s.iso_modulus)), _drx_f(&w, s.kin_modulus));
+    if (_drx_sign(d) <= 0 && over.cls != _DRX_NAN) {
+        _dravya_warn("constitutive: hardening: E + H + C is not positive, returning the trial stress", 0.0, 0.0);
+        return _drx_out(trial);
+    }
+    if (d.cls == _DRX_INF && over.cls == _DRX_FINITE) {      # C is infinite: a step of 0, and C times that is a NaN
+        s.back_stress = _drx_from_bits(_DRX_NAN_BITS);
         return _drx_out(trial);
     }
     var signed: *DrX = over;
@@ -317,6 +335,7 @@ fn dravya_isotropic_hardening_new(s: *DravyaIsotropicHardening, initial_yield: f
     return DRAVYA_ERR_NONE;
 }
 
+# The same, for kinematic hardening.
 fn dravya_kinematic_hardening_new(s: *DravyaKinematicHardening, yield_strength: f64, hardening_modulus: f64): i64 {
     s.yield_strength = yield_strength;
     s.hardening_modulus = hardening_modulus;
@@ -325,6 +344,7 @@ fn dravya_kinematic_hardening_new(s: *DravyaKinematicHardening, yield_strength: 
     return DRAVYA_ERR_NONE;
 }
 
+# The same, for both at once.
 fn dravya_combined_hardening_new(s: *DravyaCombinedHardening, initial_yield: f64, iso_modulus: f64,
   kin_modulus: f64): i64 {
     s.initial_yield = initial_yield;
@@ -370,6 +390,7 @@ fn dravya_isotropic_hardening_apply_uniaxial(s: *DravyaIsotropicHardening, e: f6
     return stress;
 }
 
+# The same, for kinematic hardening.
 fn dravya_kinematic_hardening_apply_uniaxial(s: *DravyaKinematicHardening, e: f64, strain: f64,
   out: *DravyaKinematicHardening): f64 {
     var c: DravyaCombinedHardening;
@@ -384,6 +405,7 @@ fn dravya_kinematic_hardening_apply_uniaxial(s: *DravyaKinematicHardening, e: f6
     return stress;
 }
 
+# The same, for both at once.
 fn dravya_combined_hardening_apply_uniaxial(s: *DravyaCombinedHardening, e: f64, strain: f64,
   out: *DravyaCombinedHardening): f64 {
     var c: DravyaCombinedHardening;
@@ -403,11 +425,14 @@ struct DravyaJohnsonCook {
 
 # Flow stress at a plastic strain, a strain rate and a temperature. As is usual, a plastic strain below 0 counts as 0, a
 # rate below the reference as the reference, and T* is kept between 0 and 1: no strength is left at the melting point. A
-# reference rate of 0 leaves the rate out, and T_melt = T_room the temperature.
+# reference rate of 0 leaves the rate out, and T_melt = T_room the temperature. A NaN anywhere gives a NaN, and so does
+# an infinity over another in T*.
 #must_use
 fn dravya_johnson_cook_flow_stress(jc: *DravyaJohnsonCook, plastic_strain: f64, strain_rate: f64,
   temperature: f64): f64 {
-    if (plastic_strain != plastic_strain || strain_rate != strain_rate || temperature != temperature) {
+    var valid = plastic_strain == plastic_strain && strain_rate == strain_rate && temperature == temperature;
+    valid = valid && jc.a == jc.a && jc.b == jc.b && jc.n == jc.n && jc.c == jc.c && jc.m_thermal == jc.m_thermal;
+    if ((valid && jc.strain_rate_ref == jc.strain_rate_ref && jc.t_room == jc.t_room && jc.t_melt == jc.t_melt) == 0) {
         return _drx_from_bits(_DRX_NAN_BITS);
     }
     if (plastic_strain < 0.0) { plastic_strain = 0.0; }
@@ -415,7 +440,12 @@ fn dravya_johnson_cook_flow_stress(jc: *DravyaJohnsonCook, plastic_strain: f64, 
     _drx_open(&w, _DRX_SPACE_BIG);
     var one: *DrX = _drx_i(&w, 1);
     var s = _drx_mulf(&w, _drx_pow(&w, _drx_f(&w, plastic_strain), _drx_f(&w, jc.n)), jc.b);
-    s = _drx_add(&w, _drx_f(&w, jc.a), s);
+    # A and B eps^n can cancel, but only for an n that is a multiple of 1/1024: an eps other than 1 is no longer a
+    # square after ten square roots, and with another n the difference is a small number.
+    var sum = _drx_add(&w, _drx_f(&w, jc.a), s);
+    var parts: f64 = 1024.0 * jc.n;
+    if (f64_floor(parts) == parts) { sum = _drx_settle(&w, sum, s); }
+    s = sum;
     if (jc.strain_rate_ref != 0.0) {
         var rate = _drx_div(&w, _drx_f(&w, strain_rate), _drx_f(&w, jc.strain_rate_ref));
         if (_drx_cmp(&w, rate, one) > 0) {
@@ -425,12 +455,17 @@ fn dravya_johnson_cook_flow_stress(jc: *DravyaJohnsonCook, plastic_strain: f64, 
     # T* = above / span: 0 for a quotient below 0, 1 for one above 1
     var above: *DrX = _drx_gap(&w, temperature, jc.t_room);
     var span: *DrX = _drx_gap(&w, jc.t_melt, jc.t_room);
-    var t: *DrX = _drx_i(&w, 0);
-    if (span.cls != _DRX_ZERO && above.neg == span.neg) {
+    if (jc.t_melt == jc.t_room) { return _drx_out(s); }
+    if (above.cls >= _DRX_INF && span.cls >= _DRX_INF) { return _drx_from_bits(_DRX_NAN_BITS); }
+    var m = _drx_f(&w, jc.m_thermal);
+    var t = _drx_i(&w, 0);
+    if (above.cls != _DRX_ZERO && above.neg == span.neg) {
         t = one;
-        if (_drx_cmp(&w, _drx_abs(&w, above), _drx_abs(&w, span)) < 0) { t = _drx_div(&w, above, span); }
+        if (_drx_cmp(&w, _drx_abs(&w, above), _drx_abs(&w, span)) < 0) {
+            return _drx_out(_drx_mul(&w, s, _drx_one_less(&w, above, span, m)));
+        }
     }
-    return _drx_out(_drx_mul(&w, s, _drx_sub(&w, one, _drx_pow(&w, t, _drx_f(&w, jc.m_thermal)))));
+    return _drx_out(_drx_mul(&w, s, _drx_sub(&w, one, _drx_pow(&w, t, m))));
 }
 
 fn _dravya_johnson_cook_put(jc: *DravyaJohnsonCook, a: f64, b: f64, n: f64, c: f64, m: f64, melt: f64): i64 {
@@ -470,9 +505,9 @@ struct DravyaNeoHookean { c1: f64; d1: f64; }
 # not valid and is taken for that too, with a warning.
 fn dravya_neo_hookean_from_moduli(s: *DravyaNeoHookean, shear_modulus: f64, bulk_modulus: f64): i64 {
     s.c1 = _drx_fmul(0.5, shear_modulus);
-    s.d1 = 0.0;
+    s.d1 = _dravya_answer(0.0, bulk_modulus, 0.0, 0.0);
     if (bulk_modulus > 0.0) { s.d1 = _drx_fdiv(2.0, bulk_modulus); }
-    else {
+    elif (bulk_modulus <= 0.0) {
         _dravya_warn("constitutive: neo_hookean_from_moduli: invalid bulk modulus {}, taking it for incompressible",
           bulk_modulus, 0.0);
     }
@@ -487,11 +522,11 @@ fn dravya_neo_hookean_from_elastic(s: *DravyaNeoHookean, e: f64, nu: f64): i64 {
     _drx_open(&w, _DRX_SPACE);
     var d = _drx_scale(&w, _dravya_one_nu(&w, nu), 2);
     s.c1 = _dravya_ratio(&w, _drx_f(&w, e), d, "constitutive: neo_hookean_from_elastic: nu = -1, returning 0.0");
-    s.d1 = 0.0;
+    s.d1 = _dravya_answer(0.0, e, nu, 0.0);
     if (nu == 0.5) { return DRAVYA_ERR_NONE; }
     if ((e > 0.0 && nu < 0.5) || (e < 0.0 && nu > 0.5)) {
         s.d1 = _drx_quot(&w, _drx_muli(&w, _dravya_one_2nu(&w, nu), 6), _drx_f(&w, e));
-    } else {
+    } elif (s.d1 == 0.0) {
         _dravya_warn("constitutive: neo_hookean_from_elastic: invalid bulk modulus for E={}, nu={}", e, nu);
     }
     return DRAVYA_ERR_NONE;
@@ -501,9 +536,9 @@ fn dravya_neo_hookean_from_elastic(s: *DravyaNeoHookean, e: f64, nu: f64): i64 {
 # warning, for a J that is not positive: no deformation gets there.
 #must_use
 fn dravya_neo_hookean_strain_energy(s: *DravyaNeoHookean, i1: f64, j: f64): f64 {
-    if (j != j || j <= 0.0) {
-        _dravya_warn("constitutive: neo_hookean_strain_energy: non-physical J={}, returning infinity", j, 0.0);
-        return _drx_from_bits(_DRX_INF_BITS);
+    if (j <= 0.0) {
+        return _dravya_fallback(_dravya_answer(_drx_from_bits(_DRX_INF_BITS), s.c1, s.d1, i1),
+          "constitutive: neo_hookean_strain_energy: non-physical J={}, returning infinity", j, 0.0);
     }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
@@ -519,10 +554,11 @@ fn dravya_neo_hookean_strain_energy(s: *DravyaNeoHookean, i1: f64, j: f64): f64 
 # warning, for a stretch that is not positive.
 #must_use
 fn dravya_neo_hookean_uniaxial_stress(s: *DravyaNeoHookean, stretch: f64): f64 {
-    if (stretch != stretch || stretch <= 0.0) {
-        return _dravya_warn("constitutive: neo_hookean_uniaxial_stress: non-positive stretch {}, returning 0.0",
-          stretch, 0.0);
+    if (stretch <= 0.0) {
+        return _dravya_fallback(_dravya_answer(0.0, s.c1, 0.0, 0.0),
+          "constitutive: neo_hookean_uniaxial_stress: non-positive stretch {}, returning 0.0", stretch, 0.0);
     }
+    if (f64_is_infinite(load64(&stretch)) == 1) { return _drx_fmul(s.c1, stretch); }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
     var n = _drx_scale(&w, _drx_sub(&w, _drx_powi(&w, stretch, 3), _drx_i(&w, 1)), 1);
@@ -532,10 +568,11 @@ fn dravya_neo_hookean_uniaxial_stress(s: *DravyaNeoHookean, stretch: f64): f64 {
 # Its slope over the stretch: 2 C1 (2 lambda + 1 / lambda^2). 0.0, with a warning, for a stretch that is not positive.
 #must_use
 fn dravya_neo_hookean_uniaxial_tangent(s: *DravyaNeoHookean, stretch: f64): f64 {
-    if (stretch != stretch || stretch <= 0.0) {
-        return _dravya_warn("constitutive: neo_hookean_uniaxial_tangent: non-positive stretch {}, returning 0.0",
-          stretch, 0.0);
+    if (stretch <= 0.0) {
+        return _dravya_fallback(_dravya_answer(0.0, s.c1, 0.0, 0.0),
+          "constitutive: neo_hookean_uniaxial_tangent: non-positive stretch {}, returning 0.0", stretch, 0.0);
     }
+    if (f64_is_infinite(load64(&stretch)) == 1) { return _drx_fmul(s.c1, stretch); }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
     var n = _drx_add(&w, _drx_scale(&w, _drx_powi(&w, stretch, 3), 1), _drx_i(&w, 1));
@@ -557,7 +594,9 @@ struct DravyaOrthotropic3D {
 # nu23 nu32, 1 - nu13 nu31 and 1 - nu12 nu21 - nu23 nu32 - nu13 nu31 - 2 nu21 nu32 nu13. (1.2.1 looked at the Young's
 # moduli and the last of these only.)
 fn dravya_orthotropic_stiffness_matrix(o: *DravyaOrthotropic3D, out: *f64): i64 {
-    _dravya_voigt(out, 0.0, 0.0, 0.0);
+    var none: f64 = _dravya_answer_in(0.0, o, 9);
+    _dravya_voigt(out, none, none, none);
+    if (none != none) { return 0; }
     if (!(o.e1 > 0.0 && o.e2 > 0.0 && o.e3 > 0.0 && o.g12 > 0.0 && o.g23 > 0.0 && o.g13 > 0.0)) {
         _dravya_warn("constitutive: orthotropic_stiffness_matrix: non-positive modulus, returning zeros", 0.0, 0.0);
         return 0;
@@ -622,6 +661,7 @@ fn dravya_orthotropic_from_isotropic(o: *DravyaOrthotropic3D, e: f64, nu: f64): 
 # `_eq` is 1 when every number is equal, so a record with a NaN equals nothing. `_to_json` and `_from_json` are
 # src/json.cyr's. A document written before 1.2.1 has no `plastic_strain` for a hardening state, and it is 0 then.
 
+# 1 when every number of the two is equal. A hardening state with a NaN equals nothing, itself included.
 #must_use
 fn dravya_isotropic_hardening_eq(a: *DravyaIsotropicHardening, b: *DravyaIsotropicHardening): i64 {
     return _dravya_cells_eq(a, b, 4);
@@ -632,16 +672,19 @@ fn _dravya_isotropic_hardening_shape(): cstring {
     return "initial_yield\0hardening_modulus\0accumulated_plastic_strain\0plastic_strain\0";
 }
 
+# Appends the hardening state as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_isotropic_hardening_to_json(s: *DravyaIsotropicHardening, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_isotropic_hardening_shape());
 }
 
+# Reads the `n` bytes at `p` as a hardening state: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_isotropic_hardening_from_json(s: *DravyaIsotropicHardening, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_isotropic_hardening_shape(), 1, p, n, err);
 }
 
+# 1 when every number of the two is equal. A hardening state with a NaN equals nothing, itself included.
 #must_use
 fn dravya_kinematic_hardening_eq(a: *DravyaKinematicHardening, b: *DravyaKinematicHardening): i64 {
     return _dravya_cells_eq(a, b, 4);
@@ -652,16 +695,19 @@ fn _dravya_kinematic_hardening_shape(): cstring {
     return "yield_strength\0hardening_modulus\0back_stress\0plastic_strain\0";
 }
 
+# Appends the hardening state as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_kinematic_hardening_to_json(s: *DravyaKinematicHardening, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_kinematic_hardening_shape());
 }
 
+# Reads the `n` bytes at `p` as a hardening state: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_kinematic_hardening_from_json(s: *DravyaKinematicHardening, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_kinematic_hardening_shape(), 1, p, n, err);
 }
 
+# 1 when every number of the two is equal. A hardening state with a NaN equals nothing, itself included.
 #must_use
 fn dravya_combined_hardening_eq(a: *DravyaCombinedHardening, b: *DravyaCombinedHardening): i64 {
     return _dravya_cells_eq(a, b, 6);
@@ -672,16 +718,19 @@ fn _dravya_combined_hardening_shape(): cstring {
     return "initial_yield\0iso_modulus\0kin_modulus\0accumulated_plastic_strain\0back_stress\0plastic_strain\0";
 }
 
+# Appends the hardening state as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_combined_hardening_to_json(s: *DravyaCombinedHardening, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_combined_hardening_shape());
 }
 
+# Reads the `n` bytes at `p` as a hardening state: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_combined_hardening_from_json(s: *DravyaCombinedHardening, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_combined_hardening_shape(), 1, p, n, err);
 }
 
+# 1 when every number of the two is equal. A parameter set with a NaN equals nothing, itself included.
 #must_use
 fn dravya_johnson_cook_eq(a: *DravyaJohnsonCook, b: *DravyaJohnsonCook): i64 { return _dravya_cells_eq(a, b, 8); }
 
@@ -690,16 +739,19 @@ fn _dravya_johnson_cook_shape(): cstring {
     return "a\0b\0n\0c\0m_thermal\0strain_rate_ref\0t_room\0t_melt\0";
 }
 
+# Appends the parameter set as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_johnson_cook_to_json(s: *DravyaJohnsonCook, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_johnson_cook_shape());
 }
 
+# Reads the `n` bytes at `p` as a parameter set: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_johnson_cook_from_json(s: *DravyaJohnsonCook, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_johnson_cook_shape(), 0, p, n, err);
 }
 
+# 1 when every number of the two is equal. A solid with a NaN equals nothing, itself included.
 #must_use
 fn dravya_neo_hookean_eq(a: *DravyaNeoHookean, b: *DravyaNeoHookean): i64 { return _dravya_cells_eq(a, b, 2); }
 
@@ -708,16 +760,19 @@ fn _dravya_neo_hookean_shape(): cstring {
     return "c1\0d1\0";
 }
 
+# Appends the solid as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_neo_hookean_to_json(s: *DravyaNeoHookean, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_neo_hookean_shape());
 }
 
+# Reads the `n` bytes at `p` as a solid: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_neo_hookean_from_json(s: *DravyaNeoHookean, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_neo_hookean_shape(), 0, p, n, err);
 }
 
+# 1 when every number of the two is equal. A solid with a NaN equals nothing, itself included.
 #must_use
 fn dravya_orthotropic_eq(a: *DravyaOrthotropic3D, b: *DravyaOrthotropic3D): i64 { return _dravya_cells_eq(a, b, 9); }
 
@@ -726,11 +781,13 @@ fn _dravya_orthotropic_shape(): cstring {
     return "e1\0e2\0e3\0g12\0g23\0g13\0nu12\0nu23\0nu13\0";
 }
 
+# Appends the solid as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_orthotropic_to_json(s: *DravyaOrthotropic3D, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_orthotropic_shape());
 }
 
+# Reads the `n` bytes at `p` as a solid: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_orthotropic_from_json(s: *DravyaOrthotropic3D, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_orthotropic_shape(), 0, p, n, err);

@@ -1,0 +1,236 @@
+# memory.tcyr — what happens when memory is refused: every function that allocates is called with its first allocation
+# refused, then its second, and so on until it succeeds. Refused, it says so, leaves its output as it was and keeps
+# nothing; served, it leaves nothing once its record is dropped.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+include "tests/say.cyr"
+
+var err: *DravyaError = 0;
+
+# How a function under test is called.
+enum How {
+    MAKES = 1;                                     # f(record)
+    WRITES = 2;                                    # f(source, buffer), and the buffer is the record
+    READS = 3;                                     # f(record, text, length, err)
+}
+
+const _ROOM = 640;                                 # bytes, more than any record has
+
+# Calls `f` with one more allocation served each time. `a` is WRITES' source or READS' text; `drop` may be 0.
+fn sweep(name: cstring, how, f, a, drop): i64 {
+    var rec: i64[80];
+    var was: i64[80];
+    var bad = 0;
+    var n = 0;
+    var code = DRAVYA_ERR_OUT_OF_MEMORY;
+    while (code == DRAVYA_ERR_OUT_OF_MEMORY && n < 200) {
+        memset(&rec, 0x5C, _ROOM);
+        if (how == WRITES) { dravya_buf_init(&rec, 0); }
+        memcpy(&was, &rec, _ROOM);
+        dravya_error_init(err);
+        var live = fl_live_count();
+        var bump = alloc_used();
+        fl_fail_after(n);
+        if (how == MAKES) { code = fncall1(f, &rec); }
+        if (how == WRITES) { code = fncall2(f, a, &rec); }
+        if (how == READS) { code = fncall4(f, &rec, a, strlen(a), err); }
+        fl_fail_after(-1);
+        if (code != DRAVYA_ERR_NONE) {
+            bad = bad + (how == READS && err.code != code);
+            # a list keeps the room it got, but not what was written
+            if (how == WRITES) { bad = bad + (load64(&rec + offsetof(DravyaBuf, len)) != 0); }
+            else { bad = bad + (memeq(&rec, &was, _ROOM) == 0); }
+        }
+        if (how == WRITES) { dravya_buf_drop(&rec); }
+        elif (code == DRAVYA_ERR_NONE && drop != 0) { fncall1(drop, &rec); }
+        bad = bad + (fl_live_count() != live) + (alloc_used() != bump);
+        n = n + 1;
+    }
+    assert_eq(code, DRAVYA_ERR_NONE, name);
+    assert_gt(n, 1, "the first allocation was refused");
+    assert_eq(bad, 0, "a refusal is told, changes nothing and leaks nothing");
+    return 0;
+}
+
+# A reader and its writer, by a text.
+fn both(name: cstring, from, to, drop, text: cstring): i64 {
+    sweep(name, READS, from, text, drop);
+    var rec: i64[80];
+    assert_eq(fncall4(from, &rec, text, strlen(text), err), DRAVYA_ERR_NONE, "reads");
+    sweep("and written", WRITES, to, &rec, 0);
+    if (drop != 0) { fncall1(drop, &rec); }
+    return 0;
+}
+
+var numbers: f64[12];
+var signal: f64[12];
+var solids: i64[27];                               # three materials
+var kelvins: f64[3];
+var plies: i64[44];                                # four plies
+
+fn _table(r): i64 { return dravya_temp_material_new(r, "t", &kelvins, &solids, 3, err); }
+fn _copy(r): i64 { return dravya_material_clone(&solids, r); }
+fn _field(r): i64 {
+    return dravya_stress_field_try_from_values(r, &numbers, 12, 4, 3, 0.0, 0.0, 1.0, "f", "Pa", err);
+}
+fn _shape(r): i64 { return dravya_deformation_try_new(r, &numbers, 4, &numbers, 4, 1.0, err); }
+fn _crack(r): i64 { return dravya_fracture_path_new(r, &numbers, 6, &numbers, 6, 1.0, 1.0); }
+fn _map(r): i64 { return dravya_damage_map_try_from_values(r, &numbers, 12, 4, 3, 1.0, 5, err); }
+fn _failing(r): i64 {
+    var d: DravyaDegradationFactors;
+    dravya_degradation_factors_default(&d);
+    return dravya_progressive_failure(&plies, 4, &numbers, &d, 5, r);
+}
+var table: i64[8];                                 # a table of materials
+var told: i64[8];                                  # an error
+
+fn _table_copy(r): i64 { return dravya_temp_material_clone(&table, r); }
+fn _points(p, b): i64 { return dravya_extract_turning_points(p, 12, b); }
+fn _cycles(p, b): i64 { return dravya_rainflow_count(p, 12, b); }
+fn _periodic(p, b): i64 { return dravya_rainflow_count_periodic(p, 12, b); }
+
+fn makers(): i64 {
+    test_group("what makes a record");
+    sweep("a table of materials", MAKES, &_table, 0, &dravya_temp_material_drop);
+    sweep("a clone", MAKES, &_copy, 0, &dravya_material_drop);
+    assert_eq(_table(&table), DRAVYA_ERR_NONE, "a table to copy");
+    sweep("a clone of a table", MAKES, &_table_copy, 0, &dravya_temp_material_drop);
+    dravya_temp_material_drop(&table);
+    sweep("a field", MAKES, &_field, 0, &dravya_stress_field_drop);
+    sweep("a shape", MAKES, &_shape, 0, &dravya_deformation_drop);
+    sweep("a crack", MAKES, &_crack, 0, &dravya_fracture_path_drop);
+    sweep("a map", MAKES, &_map, 0, &dravya_damage_map_drop);
+    sweep("a failing laminate", MAKES, &_failing, 0, &dravya_progressive_failure_result_drop);
+    sweep("a material's text", WRITES, &dravya_material_display, &solids, 0);
+    sweep("a stress's text", WRITES, &dravya_stress_display, &numbers, 0);
+    sweep("a strain's text", WRITES, &dravya_strain_display, &numbers, 0);
+    assert_eq(_dravya_bad(error_at(&told), "poisson_ratio", 0.7, "must be below 0.5"), DRAVYA_ERR_INVALID_PARAMETER,
+      "an error");
+    sweep("an error's text", WRITES, &dravya_error_display, &told, 0);
+    sweep("turning points", WRITES, &_points, &signal, 0);
+    sweep("cycles", WRITES, &_cycles, &signal, 0);
+    sweep("cycles of a period", WRITES, &_periodic, &signal, 0);
+    return 0;
+}
+
+fn readers(): i64 {
+    test_group("what reads and writes JSON");
+    both("a table", &dravya_temp_material_from_json, &dravya_temp_material_to_json, &dravya_temp_material_drop,
+      "{\"name\":\"n\",\"points\":[[2,{\"name\":\"a\",\"youngs_modulus\":1,\"poisson_ratio\":0.25,\"yield_strength\":1,"
+      + "\"ultimate_tensile_strength\":2,\"density\":3,\"thermal_expansion\":0.5}],"
+      + "[1,{\"name\":\"b\",\"youngs_modulus\":1,\"poisson_ratio\":0.25,\"yield_strength\":1,"
+      + "\"ultimate_tensile_strength\":2,\"density\":3,\"thermal_expansion\":0.5}]]}");
+    both("a material", &dravya_material_from_json, &dravya_material_to_json, &dravya_material_drop,
+      "{\"name\":\"a\",\"youngs_modulus\":1,\"poisson_ratio\":0.25,\"yield_strength\":1,"
+      + "\"ultimate_tensile_strength\":2,\"density\":3,\"thermal_expansion\":0.5}");
+    both("a field", &dravya_stress_field_from_json, &dravya_stress_field_to_json, &dravya_stress_field_drop,
+      "{\"values\":[1,2,3,4],\"dimensions\":[2,2],\"origin\":[0,0],\"spacing\":0.1,\"field_name\":\"f\","
+      + "\"min_value\":1,\"max_value\":3,\"unit\":\"Pa\"}");
+    both("a shape", &dravya_deformation_from_json, &dravya_deformation_to_json, &dravya_deformation_drop,
+      "{\"positions\":[[0,0,0]],\"displacements\":[[3,4,0]],\"magnitudes\":[5],\"max_displacement\":5,"
+      + "\"display_scale\":1}");
+    both("a crack", &dravya_fracture_path_from_json, &dravya_fracture_path_to_json, &dravya_fracture_path_drop,
+      "{\"crack_path\":[[0,0]],\"stress_intensity\":[1],\"k_ic\":1,\"crack_length\":1}");
+    both("a map", &dravya_damage_map_from_json, &dravya_damage_map_to_json, &dravya_damage_map_drop,
+      "{\"damage\":[0,1],\"dimensions\":[2,1],\"spacing\":1,\"cycles\":3,\"max_damage\":1}");
+    both("a stress", &dravya_stress_from_json, &dravya_stress_to_json, 0, "{\"components\":[1,2,3,4,5,6]}");
+    both("a strain", &dravya_strain_from_json, &dravya_strain_to_json, 0, "{\"components\":[1,2,3,4,5,6]}");
+    both("a ply", &dravya_ply_from_json, &dravya_ply_to_json, 0,
+      "{\"lamina\":{\"e1\":1,\"e2\":2,\"g12\":3,\"nu12\":4,\"xt\":5,\"xc\":6,\"yt\":7,\"yc\":8,\"s12\":9},"
+      + "\"angle\":0.5,\"thickness\":1}");
+    both("a solid", &dravya_neo_hookean_from_json, &dravya_neo_hookean_to_json, 0, "{\"c1\":1,\"d1\":2}");
+    return 0;
+}
+
+# A document that is refused leaves nothing, wherever the reader stops.
+fn refused(): i64 {
+    test_group("what is refused leaves nothing");
+    var rec: i64[80];
+    var live = fl_live_count();
+    var text = "{\"values\":[1,2],\"dimensions\":[2,2],\"origin\":[0,0],\"spacing\":0.1,\"field_name\":\"f\","
+        + "\"min_value\":1,\"max_value\":3,\"unit\":\"Pa\"}";
+    var n = 0;
+    var taken = 0;
+    while (n <= strlen(text)) {
+        taken = taken + (dravya_stress_field_from_json(&rec, text, n, err) == DRAVYA_ERR_NONE);
+        n = n + 1;
+    }
+    assert_eq(taken, 0, "no part of it is a field, nor is it whole");
+    assert_eq(fl_live_count(), live, "nothing is kept");
+    return 0;
+}
+
+fn in_place(): i64 {
+    test_group("clones in place");
+    var live = fl_live_count();
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var k = 0;
+    while (k < 3) {
+        assert_eq(dravya_material_clone(&m, &m), DRAVYA_ERR_NONE, "a name of its own");
+        assert_eq(fl_live_count(), live + 1, "one");
+        k = k + 1;
+    }
+    dravya_material_drop(&m);
+    assert_eq(fl_live_count(), live, "dropped");
+    var t: DravyaTempMaterial;
+    _table(&t);
+    live = fl_live_count();
+    assert_eq(dravya_temp_material_clone(&t, &t), DRAVYA_ERR_NONE, "a table onto itself");
+    assert_eq(fl_live_count(), live, "is the table");
+    dravya_temp_material_drop(&t);
+    return 0;
+}
+
+fn error_at(p): *DravyaError { return p; }
+
+fn main() {
+    alloc_init();
+    fl_poison_enable();
+    err = error_at(alloc(sizeof(DravyaError)));
+    var k = 0;
+    while (k < 12) {
+        numbers[k] = f64_from(k);
+        signal[k] = f64_from(k * (1 - 2 * (k & 1)));
+        k = k + 1;
+    }
+    dravya_material_steel(&solids);
+    dravya_material_brass(&solids + 72);
+    dravya_material_hdpe(&solids + 144);
+    kelvins[0] = 3.0;
+    kelvins[1] = 1.0;
+    kelvins[2] = 2.0;
+    var l: DravyaLamina;
+    dravya_lamina_carbon_epoxy(&l);
+    k = 0;
+    while (k < 4) {
+        dravya_ply_new(&plies + 88 * k, &l, f64_from(k), 0.001);
+        k = k + 1;
+    }
+    makers();
+    readers();
+    refused();
+    in_place();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

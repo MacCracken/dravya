@@ -59,6 +59,7 @@ fn values() {
     assert_eq(level_of("trace"), 5, "trace");
     assert_eq(level_of("3"), 3, "a number");
     assert_eq(level_of("6"), -1, "6 is no level");
+    assert_eq(level_of("dravya=+3"), 3, "a number with its sign, as Rust reads one");
     assert_eq(level_of("dravya"), 5, "dravya alone is trace");
     assert_eq(level_of("dravya=info"), 3, "dravya=info");
     assert_eq(level_of("error,dravya=debug"), 4, "dravya's own level wins");
@@ -85,6 +86,21 @@ fn first_call_decides() {
     return 0;
 }
 
+fn refused() {
+    test_group("a DRAVYA_LOG that is not understood");
+    forget();
+    assert_eq(_dravya_log_start("loud"), SK_WARN, "warn");
+    assert_eq(seen, 1, "it says so, once");
+    assert_eq(seen_level, SK_WARN, "as a warning");
+    assert_streq(&seen_text, "dravya::logging: DRAVYA_LOG not understood, using the default", "in these words");
+    forget();
+    assert_eq(_dravya_log_start("debug"), SK_DEBUG, "one that is understood");
+    assert_eq(seen, 0, "is silent");
+    return 0;
+}
+
+var _no_strain: f64[6];
+
 fn warnings() {
     test_group("warnings");
     _dravya_log_level = SK_WARN;
@@ -104,6 +120,48 @@ fn warnings() {
     forget();
     x = dravya_ki_center_crack_finite(100000000.0, 0.01, 0.1);
     assert_eq(seen, 0, "a sound call is silent");
+    x = dravya_ramberg_osgood_strain(1.0, -1.0, 5.0, 0.0);
+    assert_streq(&seen_text,
+      "dravya::constitutive: ramberg_osgood_strain: non-positive K=-1, elastic strain only", "also without a stress");
+    # A text that says "returning 0.0" would be wrong beside a NaN.
+    forget();
+    var nan: f64 = 0x7FF8000000000000;
+    var m: DravyaMaterial;
+    var strain: DravyaStrain;
+    var stress: DravyaStress;
+    var rubber: DravyaNeoHookean;
+    dravya_material_steel(&m);
+    m.poisson_ratio = 0.7;
+    dravya_strain_new(&strain, 0.0, 0.0, 0.0, nan, 0.0, 0.0);
+    dravya_stress_from_strain_3d(&m, &strain, &stress);
+    var numbers = stress.xx == stress.xx;
+    x = dravya_strain_from_stress(0.0, nan);
+    numbers = numbers + (x == x);
+    x = dravya_true_strain(nan, -1.0);
+    numbers = numbers + (x == x);
+    x = dravya_ki_center_crack_finite(nan, 0.01, 0.0);
+    numbers = numbers + (x == x);
+    x = dravya_basquin_cycles(-1.0, nan, -0.1);
+    numbers = numbers + (x == x);
+    x = dravya_goodman_correction(nan, 1.0, 0.0);
+    numbers = numbers + (x == x);
+    x = dravya_ramberg_osgood_strain(-1.0, 1.0, 5.0, nan);
+    numbers = numbers + (x == x);
+    dravya_neo_hookean_from_moduli(&rubber, nan, nan);
+    numbers = numbers + (rubber.d1 == rubber.d1);
+    x = dravya_neo_hookean_strain_energy(&rubber, 3.0, 0.0);
+    numbers = numbers + (x == x);
+    x = dravya_neo_hookean_uniaxial_stress(&rubber, 0.0);
+    numbers = numbers + (x == x);
+    x = dravya_neo_hookean_uniaxial_tangent(&rubber, 0.0);
+    numbers = numbers + (x == x);
+    dravya_neo_hookean_from_elastic(&rubber, nan, 0.7);
+    numbers = numbers + (rubber.d1 == rubber.d1);
+    assert_eq(numbers, 0, "twelve NaNs in place of a fallback");
+    assert_eq(seen, 0, "... and no warning that names one");
+    dravya_stress_from_strain_3d(&m, &_no_strain, &stress);
+    assert_eq(seen, 1, "without a NaN it is there");
+    forget();
     sakshi_set_level(SK_ERROR);
     x = dravya_true_strain(0.0, 1.0);
     assert_eq(seen, 0, "sakshi's level is obeyed");
@@ -115,6 +173,7 @@ fn main() {
     assert_eq(sakshi_set_emit_hook(&on_event), 0, "the suite's own hook");
     values();
     first_call_decides();
+    refused();
     warnings();
     return assert_summary();
 }

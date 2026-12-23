@@ -136,9 +136,13 @@ fn call(name: &str, raw: &[u64]) -> Option<O> {
         "hashin_failure_with_alpha" => { let h = hashin_failure_with_alpha(&ps(a), &lam(&a[3..]), a[12]); v(&[h.fiber_tension, h.fiber_compression, h.matrix_tension, h.matrix_compression]) }
         "max_strain_failure_index" => one(max_strain_failure_index(a[0], a[1], a[2], &StrainAllowables { eps1t: a[3], eps1c: a[4], eps2t: a[5], eps2c: a[6], gamma12_max: a[7] })),
         "transform_stress_to_material" => { let p = transform_stress_to_material(a[0], a[1], a[2], a[3]); v(&[p.sigma1, p.sigma2, p.tau12]) }
-        "progressive_failure" => { let r = progressive_failure_detailed(&plies(&a[6..]), [a[0], a[1], a[2]], &DegradationFactors { fiber: a[3], matrix: a[4] }, raw[5] as usize);
+        "hashin_verdicts" => { let h = HashinResult { fiber_tension: a[0], fiber_compression: a[1], matrix_tension: a[2], matrix_compression: a[3] };
+            let mut o = v(&[h.fiber_index(), h.matrix_index(), h.max_index()]); o.push(h.is_failed() as u64); o }
+        "progressive_failure" => { // the port's four factors: its default against 1.2.1's, else those of tension
+            let d = if a[3..7] == [0.07, 0.14, 0.2, 0.4] { DegradationFactors::default() } else { DegradationFactors { fiber: a[3], matrix: a[5] } };
+            let r = progressive_failure_detailed(&plies(&a[8..]), [a[0], a[1], a[2]], &d, raw[7] as usize);
             let mut o = vec![r.iterations as u64, r.converged as u64, r.collapsed as u64]; o.extend(r.fiber_failed.iter().map(|&x| x as u64)); o.extend(r.matrix_failed.iter().map(|&x| x as u64));
-            for p in &r.plies { o.extend(v(&[p.lamina.e1, p.lamina.e2, p.lamina.g12])); } o }
+            for p in &r.plies { o.extend(v(&[p.lamina.e1, p.lamina.e2, p.lamina.g12, p.lamina.nu12])); } o }
         "constrained_thermal_stress" => { let m = solid(a); [ThermalConstraint::Uniaxial, ThermalConstraint::Biaxial, ThermalConstraint::Triaxial].iter()
             .flat_map(|&c| v(&constrained_thermal_stress_with(&m, a[5], c).components[..3])).collect() }
         "mechanical_strain" => { let m = solid(&a[6..]); let mut o = v(&mechanical_strain(&sn(a), &m, a[10]).components); o.extend(v(&thermal_strain_tensor(&m, a[10]).components)); o }

@@ -23,7 +23,9 @@ def plies(t, *angles):
 
 CAUSES = [
     ("Yes or no, decided on rounded numbers",
-     "A state exactly at yield is at yield. 1.2.1 compares numbers that were rounded on the way, and misses it.",
+     "A state exactly at yield is at yield for `tresca_check`. The bars of `elastic_perfectly_plastic` are past yield, by less "
+     "than rounding shows; exactly at yield a bar still is elastic, in both. 1.2.1 compares numbers that were rounded on the way, and "
+     "misses both.",
      {"tresca_check": [TENSION + [250e6], [100e6] + [0.0] * 5 + [100e6], [0.0, 0.0, 0.0, 125e6, 0.0, 0.0, 250e6]],
       "elastic_perfectly_plastic": [[200e9, 250e6, 0.00125], [69e9, 276e6, 0.004], [117e9, 62e6, 0.0005299145299145299]]}),
     ("Principal stresses of simple states",
@@ -33,10 +35,15 @@ CAUSES = [
       "safety_factor_tresca": [TENSION + [500e6], PLANE + [250e6]],
       "stress_deviatoric": [[0.1, 0.1, 0.1, 0.0, 0.0, 0.0]], "strain_effective": [[0.1, 0.1, 0.1, 0.0, 0.0, 0.0]]}),
     ("Material values",
-     "Preset 2 is copper C11000, annealed, and preset 3 titanium Ti-6Al-4V, annealed. The port has the values of a cited "
-     "datasheet ([sources](sources.md)). A result is E, Poisson's ratio, yield strength, tensile strength, density and "
-     "expansion.",
-     {"material_presets": [[2], [3]]}),
+     "The port has the values of a cited standard, handbook or datasheet for a named product ([sources](sources.md)). A result "
+     "is E, Poisson's ratio, yield strength, tensile strength, density and expansion. In order: aluminum 6061-T6, copper "
+     "C11000, titanium Ti-6Al-4V, glass, rubber, concrete, oak, carbon fiber, stainless steel 304, gray cast iron, brass "
+     "C36000 and HDPE. Steel's are the same in both.",
+     {"material_presets": [[k] for k in range(1, 13)]}),
+    ("Two cracks at a hole",
+     "1.2.1 has a fit of Tada's that is up to 1 % high for short cracks and 2.1 % low for long ones. The port has Schijve's (1983, Eq. 5), within 0.3 % of Rooke & Tweed's "
+     "solution. The cracks here are 0.1, 0.5, 1.5 and 5 times the hole's radius.",
+     {"ki_crack_at_hole": [[100e6, 0.001, 0.01], [100e6, 0.005, 0.01], [100e6, 0.015, 0.01], [100e6, 0.05, 0.01]]}),
     ("Edge crack factor",
      "1.2.1 has the rounded factor 1.12. The exact one for an edge crack in a half-plane is 1.12152225523... (Wigglesworth "
      "1957, Koiter 1965): every result was 0.14 % low.",
@@ -55,6 +62,14 @@ CAUSES = [
      "looks at one determinant only and gives a matrix. Its lamina with E1 = 0 keeps a coupling term.",
      {"orthotropic_stiffness_matrix": [[1e9] * 6 + [2.0, 2.0, -2.0], [1e9, 1e9, 1e9, 1e9, -1e9, 1e9, 0.3, 0.3, 0.3]],
       "lamina_stiffness_matrix": [[0.0, 10e9, 1e9, 0.3] + T300[4:]]}),
+    ("Plies that have failed",
+     "1.2.1's default factors are 0.07 for a failed fiber, applied to E1, E2 and G12, and 0.14 for a failed matrix, without a "
+     "source. Tan & Perez (1993), where the numbers are from, fitted 0.07 and 0.14 to E1 for fibers failed in tension and in "
+     "compression, and 0.2 and 0.4 to E2 and G12 for the matrix. The port has these four. The arguments are the forces, the "
+     "four factors, the passes allowed and the plies; the results are the passes, whether it holds, whether it has "
+     "collapsed, a flag for each ply's fibers and matrix, and E1, E2, G12 and nu12 of each ply.",
+     {"progressive_failure": [[2e5, 0.0, 0.0, 0.07, 0.14, 0.2, 0.4, 10] + plies(0.25e-3, 0.0, PI / 2, PI / 2, 0.0),
+                              [-1.5e6, 0.0, 0.0, 0.07, 0.14, 0.2, 0.4, 10] + plies(0.25e-3, 0.0, PI / 2, PI / 2, 0.0)]}),
     ("Thin laminates",
      "1.2.1 calls a laminate singular when a pivot is below 1e-12, whatever its units: a sound ply of 50 nm is refused.",
      {"laminate_ply_stresses": [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0] + plies(5e-8, 0.0)]}),
@@ -77,8 +92,18 @@ CAUSES = [
      "1.2.1 multiplies two differences to compare their signs; the product of tiny ones is 0, and the reversal is lost.",
      {"extract_turning_points": [[0.0, 1e-170, -1e-170, 2e-170]]}),
     ("Arguments that are not numbers",
-     "NaN in, NaN out. 1.2.1 gives a number in these.",
-     {"stress_ratio": [[NAN, 0.0]], "marin_size_factor": [[NAN]]}),
+     "NaN in, NaN out, and what is not known is not called sound. 1.2.1 gives a number, or a yes, in these.",
+     {"stress_ratio": [[NAN, 0.0]], "marin_size_factor": [[NAN]], "elastic_perfectly_plastic": [[200e9, NAN, 0.001]],
+      "strain_from_stress": [[0.0, NAN]], "safety_factor": [[0.0] * 6 + [NAN]],
+      "ki_center_crack_finite": [[100e6, 0.01, NAN]], "ki_crack_at_hole": [[100e6, NAN, 0.01]],
+      "basquin_cycles": [[NAN, 1000e6, -0.1]], "goodman_correction": [[100e6, 50e6, NAN]],
+      "impact_to_fracture_volume": [[NAN, 1e-4]], "bone_safety_factor": [[1e7, NAN]],
+      "neo_hookean_uniaxial_stress": [[0.5e6, 1e-9, NAN]], "stiffness_matrix": [[200e9, NAN]],
+      "lamina_stiffness_matrix": [[138e9, NAN, 7.1e9, 0.28] + T300[4:]],
+      "johnson_cook_flow_stress": [[90e6, 292e6, 0.31, 0.025, 1.09, 1.0, 293.0, 1356.0, NAN, 1.0, 293.0]],
+      "paris_law_life": [[1e-11, 3.0, NAN, 0.01, 0.02]],
+      "hashin_failure_with_alpha": [[NAN, 0.0, 0.0] + T300 + [0.0]], "hashin_verdicts": [[2.0, 0.0, NAN, 0.0]],
+      "progressive_failure": [[NAN, 0.0, 0.0, 0.07, 0.14, 0.2, 0.4, 10] + plies(0.25e-3, 0.0)]}),
     ("The last digits",
      "Everyday inputs. 1.2.1 rounds at every step and ends a last digit or a few off; the port rounds once.",
      {"lame_lambda": [[200e9, 0.3], [69e9, 0.33]], "plane_strain_modulus": [[117e9, 0.34]],
@@ -102,11 +127,6 @@ CAUSES = [
 ]
 
 
-def of_numbers(f):
-    """f, and NaN where an argument is not a number."""
-    return lambda *a: [NAN] if any(x != x for x in a) else f(*a)
-
-
 for _, _, cases in CAUSES:
     for name, rows in cases.items():
-        base.truth(name, lambda rng, rows=rows: iter(rows))(of_numbers(base.LAWS[name]))
+        base.truth(name, lambda rng, rows=rows: iter(rows))(base.LAWS[name])

@@ -5,8 +5,10 @@ on:
     tags: ['[0-9]+.[0-9]+.[0-9]+*']
 
 permissions:
-  contents: write
+  contents: read
 
+# The job that may write runs the runner's own tools and two actions pinned by their commits: the toolchain is installed and
+# used in the CI job, which cannot write.
 jobs:
   ci:
     name: CI Gate
@@ -14,10 +16,14 @@ jobs:
 
   release:
     name: Build & Release
-    needs: [ci]
+    needs: [ci]   # its gates check, at this commit, that lib/ and dist/ are what the sources and the lock give
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (pinned, as ci.yml's)
+        with:
+          persist-credentials: false
 
       - name: Verify version consistency
         # VERSION is the single source of truth; cyrius.cyml derives it
@@ -35,22 +41,6 @@ jobs:
           [ "$FILE_VERSION" = "$TAG" ] || { echo "VERSION ($FILE_VERSION) != tag ($TAG)"; exit 1; }
           [ "$CYML_VERSION" = "$TAG" ] || { echo "cyrius.cyml ($CYML_RAW) != tag ($TAG)"; exit 1; }
           echo "Version verified: $TAG (cyml: $CYML_RAW)"
-
-      - name: Install Cyrius toolchain
-        # Canonical installer — see ci.yml for rationale.
-        run: |
-          set -e
-          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
-          echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
-          echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
-
-      - name: Dependencies and bundles are the committed ones
-        # dist/ is what a consumer's `cyrius deps` takes from this tag.
-        run: |
-          cyrius deps --verify
-          cyrius distlib --all --check
 
       - name: Extract changelog
         # The tag's section of CHANGELOG.md is the text of the release; a tag without one is refused.

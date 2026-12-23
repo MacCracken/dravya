@@ -8,14 +8,14 @@ for every function, and the results are the same bits on x86_64, aarch64 and Win
 ([ADR 002](docs/adr/002-one-error-limit.md)). It costs time: microseconds, not nanoseconds
 ([benchmarks](docs/benchmarks-rust-v-cyrius.md)).
 
-dravya was a Rust crate up to 1.2.1. 2.0.0 is its port to Cyrius, with all of its features. Where the two differ, both
+dravya was a Rust crate up to 1.2.1. Since 2.0.0 it is a port of that to Cyrius, with all of its features. Where the two differ, both
 values are in the [list of conflicts](docs/development/conflicts.md); the [migration guide](docs/guides/migration-from-rust.md)
 says what became of each part.
 
 ## Features
 
 - **Materials**: 13 presets with E, ν, yield and tensile strength, density and expansion; tables over temperature.
-  [Where the numbers come from](docs/development/sources.md), and which are still unchecked
+  [Where the numbers come from](docs/development/sources.md), and which sources are weak
 - **Stress and strain**: tensors, invariants, principal stresses, von Mises, engineering and true strain
 - **Elasticity**: Hooke's law and the moduli, in every direction
 - **Yield**: von Mises, Tresca, Drucker-Prager

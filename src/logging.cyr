@@ -2,8 +2,8 @@
 # `-D DRAVYA_LOGGING`, 1.2.1's `logging` feature; without the flag a warning is nothing.
 #
 # Levels are Rust's numbers, which are sakshi's: 0 off, 1 error, 2 warn, 3 info, 4 debug, 5 trace. The level is
-# sakshi's, so it is the whole process's, as Rust's subscriber is. dravya's events are all warnings: a function that
-# returns a documented fallback says so. They wait for dravya_log_init, as 1.2.1's wait for a subscriber. A consumer
+# sakshi's, so it is the whole process's, as Rust's subscriber is. dravya's events are all warnings: most functions that
+# return a documented fallback say so. They wait for dravya_log_init, as 1.2.1's wait for a subscriber. A consumer
 # that defines DRAVYA_LOGGING adds `sakshi` to its own stdlib leaves. (brahmanda's src/logging.cyr.)
 
 #ifdef DRAVYA_LOGGING
@@ -20,7 +20,11 @@ var _dravya_log_level = -1;
 # Call it before starting threads: it sets a level the whole process shares.
 fn dravya_log_init(): i64 {
     if (_dravya_log_level >= 0) { return _dravya_log_level; }
-    var text = getenv("DRAVYA_LOG");
+    return _dravya_log_start(getenv("DRAVYA_LOG"));
+}
+
+# Sets the level that the text asks for, 0 for none.
+fn _dravya_log_start(text): i64 {
     var level = -1;
     if (text != 0) { level = _dravya_log_list(text, strlen(text), 0); }
     var refused = text != 0 && level < 0;

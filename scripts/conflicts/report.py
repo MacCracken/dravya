@@ -6,6 +6,7 @@
 It needs cargo and the crates of rust-old/Cargo.lock. Nothing here feeds the port or its truth: 1.2.1 is only being compared.
 """
 import collections
+import hashlib
 import math
 import os
 import struct
@@ -19,7 +20,8 @@ import register
 
 PAGE = os.path.join(ROOT, "docs", "development", "conflicts.md")
 FLAGS = {"von_mises_check": {0}, "tresca_check": {0}, "drucker_prager_check": {0}, "elastic_perfectly_plastic": {1},
-         "bilinear_hardening": {2}, "sn_interpolate": {0}, "abd_inverse": {0}, "laminate_ply_stresses": {0}, "grid_1d": {0}}
+         "bilinear_hardening": {2}, "sn_interpolate": {0}, "abd_inverse": {0}, "laminate_ply_stresses": {0}, "grid_1d": {0},
+         "hashin_verdicts": {3}}
 ROWS_AS = {"steps_time": {1}, "material_presets": {0}}   # arguments that are integers
 KINDS = [("flag", "yes for no, or no for yes"), ("list", "a list of another length, or a refusal"), ("sign", "the wrong sign"),
          ("lost", "0, infinity or NaN for a number, or a number for NaN"), ("noise", "a number where the exact value is 0"),
@@ -31,7 +33,7 @@ def real(w):
 
 
 def flag(name, k, n):
-    return k < 3 + 2 * ((n - 3) // 5) if name == "progressive_failure" else k in FLAGS.get(name, ())
+    return k < 3 + 2 * ((n - 3) // 6) if name == "progressive_failure" else k in FLAGS.get(name, ())
 
 
 def kind(name, k, n, w, g):
@@ -108,11 +110,12 @@ def by_cause(parts):
                 bad = [k for k, (w, g) in enumerate(zip(want, had)) if kind(name, k, len(want), w, g) not in (None, "zero")]
                 bad.sort(key=lambda k: -abs(real(had[k]) - real(want[k])) if real(want[k]) == real(want[k]) else 0)
                 assert bad, f"{name}: 1.2.1 agrees here, so this is no conflict"
-                for k in sorted(bad[:3]):
+                most = len(bad) if name == "material_presets" else 3
+                for k in sorted(bad[:most]):
                     yield (f"| `{name}` | {args} | {'' if len(want) == 1 else f'[{k}]'} | {text(name, k, len(want), want[k])} "
                            f"| {text(name, k, len(want), had[k])} |\n")
-                if len(bad) > 3:
-                    yield f"| | | | | and {len(bad) - 3} more of its {len(want)} numbers |\n"
+                if len(bad) > most:
+                    yield f"| | | | | and {len(bad) - most} more of its {len(want)} numbers |\n"
         yield "\n"
 
 
@@ -138,7 +141,8 @@ def by_function(parts):
         table.append(f"| `{name}` | {len(rows)} | {len(rows) - same} | "
                      + ", ".join(f"{count[k]} {k}" for k, _ in KINDS if count[k]) + f" | {most} |\n")
     rows = sum(total.values())
-    yield (f"{rows} rows of {len(table)} functions; 1.2.1 gives the exact result in {total[None]} of them. The rows are chosen to be "
+    pins = hashlib.sha256(open(os.path.join(ROOT, "scripts", "truth", "digests.txt"), "rb").read()).hexdigest()
+    yield (f"{rows} rows of {len(table)} functions, those that `scripts/truth/digests.txt` pins (`{pins[:16]}`); 1.2.1 gives the exact result in {total[None]} of them. The rows are chosen to be "
            "hard as well as everyday, so the shares say nothing about everyday use.\n\n| Kind | Rows | What 1.2.1 gives |\n|---|---|---|\n")
     for k, what in KINDS:
         yield f"| {k} | {total[k]} | {what} |\n"
@@ -153,7 +157,8 @@ def page():
     yield ("# Conflicts with 1.2.1\n\nWhere dravya 1.2.1, the Rust crate, and the accurate result differ, the port gives the "
            "accurate one ([ADR 003](../adr/003-conflicts-with-1.2.1.md)). This page lists both values. "
            "`scripts/conflicts/report.py` writes it: it replays the proved rows ([ADR 002](../adr/002-one-error-limit.md)) through "
-           "1.2.1. Do not edit it by hand.\n\nArguments and results are in SI units and in the order the functions take them; "
+           "1.2.1. Do not edit it by hand.\n\nArguments and results are in the units and the order that the functions document: SI, but for a grain size "
+           "in mm, Paris' constants, which go with MPa sqrt(m), and the surface factor's `a`, which is for MPa; "
            "`[k]` is the k-th number of a result with several, counted from 0.\n\n## By cause\n\n"
            "The port is held to every exact value of this section by `tests/register.tcyr`.\n\n")
     yield from by_cause(parts)

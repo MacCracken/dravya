@@ -95,6 +95,272 @@ fn runs(): i64 {
     return 0;
 }
 
+# Temperatures that are not numbers show in the peak and in the damage, and never look safe there.
+fn not_numbers(): i64 {
+    test_group("a run past the end of the numbers");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var nan: f64 = 0x7FF8000000000000;
+    var g: UsGrid1D;
+    var left: UsBoundaryCondition;
+    var right: UsBoundaryCondition;
+    us_boundary_fixed(&left, 600.0);
+    us_boundary_fixed(&right, 600.0);
+    var t, v = us_grid1d_new(&g, 5, 0.05, 0.0000125, 300.0, &left, &right);
+    assert_eq(is_ok(t), 1, "a grid");
+    var h: DravyaBuf;
+    dravya_buf_init(&h, 0);
+    # so long a step, 1e308 s, that ushma's numbers overflow
+    var long: f64 = 0x7FE1CCF385EBC8A0;
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g, 300.0, long, 1, 1, &h), DRAVYA_ERR_NONE, "one step");
+    var s: *DravyaThermalStep = dravya_thermal_step(&h, 0);
+    same(cell(s.temperatures.ptr, 2), nan, "the one NaN on every target");
+    same(cell(s.von_mises.ptr, 2), nan, "its stress");
+    assert_eq(s.any_yielded, 0, "nothing is known to yield");
+    same(dravya_peak_thermal_stress(&h), nan, "the peak is not 0");
+    var damage: f64[1];
+    assert_eq(dravya_thermal_fatigue_damage(&h, 2, 1000000000.0, -0.1, &damage), DRAVYA_ERR_NONE, "a damage");
+    same(damage[0], nan, "is not 0 either");
+    assert_eq(dravya_thermal_fatigue_damage(&h, 5, 1000000000.0, -0.1, &damage), DRAVYA_ERR_NONE, "a node it has not");
+    same(damage[0], 0.0, "has none");
+    assert_eq(dravya_thermal_fatigue_damage(&h, -1, 1000000000.0, -0.1, &damage), DRAVYA_ERR_NONE, "nor this one");
+    same(damage[0], 0.0, "has none");
+    dravya_thermal_history_drop(&h);
+    # cycles between two stresses, and how often, one of them without end
+    var inf: f64 = 0x7FF0000000000000;
+    var ends: f64[6];
+    var cycles: DravyaBuf;
+    dravya_buf_init(&cycles, 0);
+    ends[0] = 1.0;
+    ends[1] = 3.0;
+    ends[2] = 0.5;
+    ends[3] = inf;
+    ends[4] = 1.0;
+    ends[5] = 0.5;
+    assert_eq(_dravya_buf_append(&cycles, &ends, 2, 24), DRAVYA_ERR_NONE, "two cycles");
+    same(_dravya_cycles_damage(&cycles, inf, 0.5), inf, "a life of 0, and one that cannot be told: a failure");
+    same(_dravya_cycles_damage(&cycles, -1.0, 1.0), inf, "lives below 0");
+    ends[3] = 1.0;
+    ends[4] = -inf;
+    cycles.len = 0;
+    assert_eq(_dravya_buf_append(&cycles, &ends + 24, 1, 24), DRAVYA_ERR_NONE, "one cycle");
+    same(_dravya_cycles_damage(&cycles, -1.0, 1.0), inf, "a life of -infinity is a static failure too");
+    same(_dravya_cycles_damage(&cycles, 1.0, 1.0), 0.0, "one of infinity is none");
+    dravya_buf_drop(&cycles);
+    return 0;
+}
+
+# A material of round numbers: E = 1, alpha = 1.
+fn unit(m: *DravyaMaterial, nu: f64, yield_strength: f64): i64 {
+    dravya_material_steel(m);
+    m.youngs_modulus = 1.0;
+    m.thermal_expansion = 1.0;
+    m.poisson_ratio = nu;
+    m.yield_strength = yield_strength;
+    return 0;
+}
+
+fn limits(): i64 {
+    test_group("at the limits");
+    var m: DravyaMaterial;
+    var u: UsMaterial;
+    var s: DravyaStress;
+    unit(&m, 0.25, 1.0);
+    dravya_to_thermal_material(&m, 50.0, 500.0, &u);
+    same(u.melting_point, 0.0, "a melting point that dravya does not know is 0");
+    dravya_constrained_thermal_stress(&m, 1.0, &s);
+    same(s.xx, -2.0, "held in every direction: -E alpha dT / (1 - 2 nu)");
+    same(s.yy, -2.0, "in y");
+    same(s.zz, -2.0, "and in z");
+    same(dravya_max_thermal_delta_t(&m), 0.75, "held in the plane: sigma_y (1 - nu) / (E alpha)");
+    var g: UsGrid1D;
+    plate(&g, 400.0, 300.0);
+    unit(&m, 0.0, 100.0);
+    assert_eq(dravya_find_thermal_yield_1d(&m, &g, 300.0), 0, "a stress of exactly the yield strength yields");
+    m.yield_strength = 100.00000000000001;
+    assert_eq(dravya_find_thermal_yield_1d(&m, &g, 300.0), -1, "one just below does not");
+    unit(&m, 1.0, 0.0);
+    assert_eq(dravya_find_thermal_yield_1d(&m, &g, 400.0), 0, "without strength, no stress yields too");
+    unit(&m, 1.0, F64_NAN);
+    assert_eq(dravya_find_thermal_yield_1d(&m, &g, 200.0), -1, "nothing is known to pass a strength that is a NaN");
+    plate(&g, 300.0, 300.0);
+    assert_eq(dravya_find_thermal_yield_1d(&m, &g, 300.0), -1, "nor does no stress");
+    unit(&m, 0.25, 1.0);
+    var h: DravyaBuf;
+    dravya_buf_init(&h, 0);
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.1, 3, 0, &h), DRAVYA_ERR_NONE, "an interval of 0");
+    assert_eq(h.len, 3, "records every step");
+    # A run that is refused takes back only its own records, however many it had made.
+    var live = fl_live_count();
+    var bad = 0;
+    var n = 0;
+    var code = DRAVYA_ERR_OUT_OF_MEMORY;
+    while (code != DRAVYA_ERR_NONE && n < 200) {
+        fl_fail_after(n);
+        code = dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.1, 5, 1, &h);
+        fl_fail_after(-1);
+        if (code != DRAVYA_ERR_NONE) {
+            var last: *DravyaThermalStep = dravya_thermal_step(&h, 2);
+            bad = bad + (code != DRAVYA_ERR_OUT_OF_MEMORY) + (h.len != 3) + (last.temperatures.len != 11);
+            bad = bad + (fl_live_count() != live);
+        }
+        n = n + 1;
+    }
+    assert_gt(n, 10, "refused in its first records and in its last");
+    assert_eq(bad, 0, "what was there before stays, and nothing else does");
+    assert_eq(h.len, 8, "with memory it goes on");
+    dravya_thermal_history_drop(&h);
+    return 0;
+}
+
+# What a call borrows it gives back, and what it returns goes with its drop.
+fn nothing_kept(): i64 {
+    test_group("nothing is kept");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var g: UsGrid1D;
+    plate(&g, 600.0, 300.0);
+    var net: UsNetwork;
+    var t1, v1 = us_network_new(&net, 3);
+    var t2, v2 = us_network_add_resistance(&net, 0, 1, 2.0);
+    var t3, v3 = us_network_add_resistance(&net, 1, 2, 2.0);
+    var t4, v4 = us_network_set_fixed_temperature(&net, 0, 400.0);
+    var t5, v5 = us_network_set_fixed_temperature(&net, 2, 300.0);
+    assert_eq(is_ok(t1) + is_ok(t2) + is_ok(t3) + is_ok(t4) + is_ok(t5), 5, "a network");
+    var live = fl_live_count();
+    assert_gt(live, 0, "blocks are counted");
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    assert_eq(dravya_stress_from_thermal_network(&m, &net, 300.0, &b, 0), DRAVYA_ERR_NONE, "solved");
+    dravya_buf_drop(&b);
+    assert_eq(fl_live_count(), live, "a network's temperatures are not");
+    var h: DravyaBuf;
+    dravya_buf_init(&h, 0);
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.1, 6, 1, &h), DRAVYA_ERR_NONE, "a run");
+    var held = fl_live_count();
+    var damage: f64[1];
+    assert_eq(dravya_thermal_fatigue_damage(&h, 5, 1000000000.0, -0.1, &damage), DRAVYA_ERR_NONE, "its damage");
+    assert_eq(fl_live_count(), held, "the cycles it counted are not");
+    dravya_thermal_history_drop(&h);
+    assert_eq(fl_live_count(), live, "nor the lists of its records");
+    return 0;
+}
+
+# Every refusal of memory is one, in dravya and in ushma, and leaves the output as it was.
+fn no_memory(): i64 {
+    test_group("no memory");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var err: DravyaError;
+    var net: UsNetwork;
+    var t, v = us_network_new_a(fl_allocator(), &net, 40);
+    var good = is_ok(t);
+    var k = 0;
+    while (k < 39) {
+        var t1, v1 = us_network_add_resistance(&net, k, k + 1, 2.0);
+        good = good & is_ok(t1);
+        k = k + 1;
+    }
+    var t2, v2 = us_network_set_fixed_temperature(&net, 0, 400.0);
+    var t3, v3 = us_network_set_fixed_temperature(&net, 39, 300.0);
+    assert_eq(good + is_ok(t2) + is_ok(t3), 3, "a chain");
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    var code = DRAVYA_ERR_OUT_OF_MEMORY;
+    var bad = 0;
+    var n = 0;
+    while (code != DRAVYA_ERR_NONE && n < 200) {
+        fl_fail_after(n);
+        code = dravya_stress_from_thermal_network(&m, &net, 300.0, &b, &err);
+        fl_fail_after(-1);
+        if (code != DRAVYA_ERR_NONE) {
+            bad = bad + (code != DRAVYA_ERR_OUT_OF_MEMORY) + (err.code != code) + (b.len != 0);
+        }
+        n = n + 1;
+    }
+    assert_eq(b.len, 40, "with memory every node has a stress");
+    assert_gt(n, 1, "it was refused some");
+    assert_eq(bad, 0, "each time as what it was");
+    b.len = 1;
+    net.num_nodes = 9223372036854775807;
+    assert_eq(dravya_stress_from_thermal_network(&m, &net, 300.0, &b, &err), DRAVYA_ERR_OUT_OF_MEMORY,
+      "too many nodes");
+    assert_eq(b.len, 1, "left as it was");
+    net.num_nodes = 40;
+    dravya_buf_drop(&b);
+
+    var h: DravyaBuf;
+    dravya_buf_init(&h, 0);
+    code = DRAVYA_ERR_OUT_OF_MEMORY;
+    bad = 0;
+    n = 0;
+    while (code != DRAVYA_ERR_NONE && n < 200) {
+        var g: UsGrid1D;
+        var left: UsBoundaryCondition;
+        var right: UsBoundaryCondition;
+        us_boundary_fixed(&left, 600.0);
+        us_boundary_fixed(&right, 300.0);
+        var t4, v4 = us_grid1d_new_a(fl_allocator(), &g, 40, 0.05, 0.0000125, 300.0, &left, &right);
+        fl_fail_after(n);
+        code = dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.1, 3, 1, &h);
+        fl_fail_after(-1);
+        if (code != DRAVYA_ERR_NONE) { bad = bad + (code != DRAVYA_ERR_OUT_OF_MEMORY) + (h.len != 0); }
+        n = n + 1;
+    }
+    assert_eq(h.len, 3, "with memory every step is recorded");
+    assert_gt(n, 1, "it was refused some");
+    assert_eq(bad, 0, "each time as what it was");
+    var g1: UsGrid1D;
+    plate(&g1, 600.0, 300.0);
+    assert_eq(dravya_transient_thermal_stress_1d(&m, &g1, 300.0, 0.1, 9, 1, &h), DRAVYA_ERR_NONE,
+      "so many that a list grows");
+    refusals("a node's stresses", 0, &h);
+    refusals("its damage", 1, &h);
+    refusals("a grid's stresses", 2, &g1);
+    var g2: UsGrid2D;
+    var t5, v5 = us_grid2d_new(&g2, 4, 3, 1.0, 1.0, 300.0);
+    assert_eq(is_ok(t5), 1, "a sheet");
+    refusals("a sheet's stresses", 3, &g2);
+    dravya_thermal_history_drop(&h);
+    return 0;
+}
+
+# Calls function `which` with one more allocation served each time, for a list with something in it already.
+fn refusals(name: cstring, which, source): i64 {
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var b: DravyaBuf;
+    var damage: f64[1];
+    var live = fl_live_count();
+    var code = DRAVYA_ERR_OUT_OF_MEMORY;
+    var bad = 0;
+    var n = 0;
+    while (code != DRAVYA_ERR_NONE && n < 200) {
+        dravya_buf_init(&b, 0);
+        var held = 1;                              # as much as fills the first block
+        var size = 48;
+        if (which == 0) { held = 4; size = 8; }
+        assert_eq(_dravya_buf_append(&b, &m, held, size), DRAVYA_ERR_NONE, "what was there");
+        damage[0] = 7.0;
+        fl_fail_after(n);
+        if (which == 0) { code = dravya_node_stress_history(source, 5, &b); }
+        if (which == 1) { code = dravya_thermal_fatigue_damage(source, 5, 1000000000.0, -0.1, &damage); }
+        if (which == 2) { code = dravya_stress_from_thermal_grid_1d(&m, source, 300.0, &b); }
+        if (which == 3) { code = dravya_stress_from_thermal_grid_2d(&m, source, 300.0, &b); }
+        fl_fail_after(-1);
+        if (code != DRAVYA_ERR_NONE) {
+            bad = bad + (code != DRAVYA_ERR_OUT_OF_MEMORY) + (b.len != held) + (damage[0] != 7.0);
+        }
+        dravya_buf_drop(&b);
+        bad = bad + (fl_live_count() != live);
+        n = n + 1;
+    }
+    assert_eq(code, DRAVYA_ERR_NONE, name);
+    assert_gt(n, 1, "it was refused some");
+    assert_eq(bad, 0, "each time as what it was");
+    return 0;
+}
+
 fn bridges(): i64 {
     test_group("ushma's records");
     var m: DravyaMaterial;
@@ -139,9 +405,14 @@ fn bridges(): i64 {
 
 fn main() {
     alloc_init();
+    fl_poison_enable();                            # without it fl_live_count() is always 0
     test_group("the proved values");
     assert_gt(truth_file("tests/golden/thermal.txt", &thermal_find), 1000, "rows");
     runs();
+    not_numbers();
+    limits();
+    nothing_kept();
+    no_memory();
     bridges();
     return assert_summary();
 }

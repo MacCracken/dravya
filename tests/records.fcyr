@@ -1,0 +1,378 @@
+# records.fcyr — as numbers.fcyr, for the functions that take a record or a list, or give more than one number, and
+# for progressive failure.
+
+#define DRAVYA_COUNT_FULL
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+
+include "tests/dice.cyr"
+
+# The functions that take a record or a list, or give more than one number, as f(a, out): `a` holds the numbers of the
+# arguments and `out` takes those of the result.
+
+fn _stress(p): *DravyaStress { return p; }
+fn _ply_stress(p): *DravyaPlyStress { return p; }
+fn _lamina(p): *DravyaLamina { return p; }
+fn _allowables(p): *DravyaStrainAllowables { return p; }
+fn _material(p): *DravyaMaterial { return p; }
+fn _isotropic(p): *DravyaIsotropicHardening { return p; }
+fn _kinematic(p): *DravyaKinematicHardening { return p; }
+fn _combined(p): *DravyaCombinedHardening { return p; }
+fn _johnson_cook(p): *DravyaJohnsonCook { return p; }
+fn _neo_hookean(p): *DravyaNeoHookean { return p; }
+
+fn _safety_factor(a: *f64, out: *f64): i64 {
+    out[0] = dravya_safety_factor(_stress(a), a[6]);
+    return 0;
+}
+fn _safety_factor_tresca(a: *f64, out: *f64): i64 {
+    out[0] = dravya_safety_factor_tresca(_stress(a), a[6]);
+    return 0;
+}
+fn _lamina_nu21(a: *f64, out: *f64): i64 {
+    out[0] = dravya_lamina_nu21(_lamina(a));
+    return 0;
+}
+fn _max_stress_failure_index(a: *f64, out: *f64): i64 {
+    out[0] = dravya_max_stress_failure_index(_ply_stress(a), _lamina(a + 3));
+    return 0;
+}
+fn _max_strain_failure_index(a: *f64, out: *f64): i64 {
+    out[0] = dravya_max_strain_failure_index(a[0], a[1], a[2], _allowables(a + 3));
+    return 0;
+}
+fn _tsai_hill_failure_index(a: *f64, out: *f64): i64 {
+    out[0] = dravya_tsai_hill_failure_index(_ply_stress(a), _lamina(a + 3));
+    return 0;
+}
+fn _tsai_wu_failure_index(a: *f64, out: *f64): i64 {
+    out[0] = dravya_tsai_wu_failure_index(_ply_stress(a), _lamina(a + 3));
+    return 0;
+}
+fn _tsai_wu_failure_index_custom(a: *f64, out: *f64): i64 {
+    out[0] = dravya_tsai_wu_failure_index_custom(_ply_stress(a), _lamina(a + 3), a[12]);
+    return 0;
+}
+fn _isotropic_hardening_current_yield(a: *f64, out: *f64): i64 {
+    out[0] = dravya_isotropic_hardening_current_yield(_isotropic(a));
+    return 0;
+}
+fn _combined_hardening_current_yield(a: *f64, out: *f64): i64 {
+    out[0] = dravya_combined_hardening_current_yield(_combined(a));
+    return 0;
+}
+fn _johnson_cook_flow_stress(a: *f64, out: *f64): i64 {
+    out[0] = dravya_johnson_cook_flow_stress(_johnson_cook(a), a[8], a[9], a[10]);
+    return 0;
+}
+fn _neo_hookean_strain_energy(a: *f64, out: *f64): i64 {
+    out[0] = dravya_neo_hookean_strain_energy(_neo_hookean(a), a[2], a[3]);
+    return 0;
+}
+fn _neo_hookean_uniaxial_stress(a: *f64, out: *f64): i64 {
+    out[0] = dravya_neo_hookean_uniaxial_stress(_neo_hookean(a), a[2]);
+    return 0;
+}
+fn _neo_hookean_uniaxial_tangent(a: *f64, out: *f64): i64 {
+    out[0] = dravya_neo_hookean_uniaxial_tangent(_neo_hookean(a), a[2]);
+    return 0;
+}
+fn _miners_rule(a: *f64, out: *f64): i64 {
+    out[0] = dravya_miners_rule(a, 5);
+    return 0;
+}
+fn _marin_corrected_endurance(a: *f64, out: *f64): i64 {
+    out[0] = dravya_marin_corrected_endurance(a[0], a + 1, 5);
+    return 0;
+}
+fn _mineral_fractions_to_density(a: *f64, out: *f64): i64 {
+    out[0] = dravya_mineral_fractions_to_density(a, a + 4, 4);
+    return 0;
+}
+fn _material_shear_modulus(a: *f64, out: *f64): i64 {
+    out[0] = dravya_material_shear_modulus(_material(a));
+    return 0;
+}
+fn _material_bulk_modulus(a: *f64, out: *f64): i64 {
+    out[0] = dravya_material_bulk_modulus(_material(a));
+    return 0;
+}
+fn _material_lame_lambda(a: *f64, out: *f64): i64 {
+    out[0] = dravya_material_lame_lambda(_material(a));
+    return 0;
+}
+fn _material_thermal_strain(a: *f64, out: *f64): i64 {
+    out[0] = dravya_material_thermal_strain(_material(a), a[9]);
+    return 0;
+}
+fn _material_thermal_stress(a: *f64, out: *f64): i64 {
+    out[0] = dravya_material_thermal_stress(_material(a), a[9]);
+    return 0;
+}
+fn _hashin_failure(a: *f64, out: *f64): i64 {
+    dravya_hashin_failure(_ply_stress(a), _lamina(a + 3), out);
+    return 0;
+}
+fn _hashin_failure_with_alpha(a: *f64, out: *f64): i64 {
+    dravya_hashin_failure_with_alpha(_ply_stress(a), _lamina(a + 3), a[12], out);
+    return 0;
+}
+fn _transform_stress_to_material(a: *f64, out: *f64): i64 {
+    dravya_transform_stress_to_material(a[0], a[1], a[2], a[3], out);
+    return 0;
+}
+fn _stress_from_strain_3d(a: *f64, out: *f64): i64 {
+    dravya_stress_from_strain_3d(_material(a), a + 9, out);
+    return 0;
+}
+fn _strain_from_stress_3d(a: *f64, out: *f64): i64 {
+    dravya_strain_from_stress_3d(_material(a), a + 9, out);
+    return 0;
+}
+fn _elastic_perfectly_plastic(a: *f64, out: *f64): i64 {
+    var s, y = dravya_elastic_perfectly_plastic(a[0], a[1], a[2]);
+    out[0] = s;
+    out[1] = f64_from(y);
+    return 0;
+}
+fn _bilinear_hardening(a: *f64, out: *f64): i64 {
+    var s, p, y = dravya_bilinear_hardening(a[0], a[1], a[2], a[3]);
+    out[0] = s;
+    out[1] = p;
+    out[2] = f64_from(y);
+    return 0;
+}
+fn _isotropic_hardening_apply_uniaxial(a: *f64, out: *f64): i64 {
+    out[4] = dravya_isotropic_hardening_apply_uniaxial(_isotropic(a), a[4], a[5], out);
+    return 0;
+}
+fn _kinematic_hardening_apply_uniaxial(a: *f64, out: *f64): i64 {
+    out[4] = dravya_kinematic_hardening_apply_uniaxial(_kinematic(a), a[4], a[5], out);
+    return 0;
+}
+fn _combined_hardening_apply_uniaxial(a: *f64, out: *f64): i64 {
+    out[6] = dravya_combined_hardening_apply_uniaxial(_combined(a), a[6], a[7], out);
+    return 0;
+}
+fn _neo_hookean_from_moduli(a: *f64, out: *f64): i64 {
+    dravya_neo_hookean_from_moduli(out, a[0], a[1]);
+    return 0;
+}
+fn _neo_hookean_from_elastic(a: *f64, out: *f64): i64 {
+    dravya_neo_hookean_from_elastic(out, a[0], a[1]);
+    return 0;
+}
+fn _orthotropic_from_isotropic(a: *f64, out: *f64): i64 {
+    dravya_orthotropic_from_isotropic(out, a[0], a[1]);
+    return 0;
+}
+fn _ramberg_osgood_stress(a: *f64, out: *f64): i64 {
+    out[0] = 0.0;
+    var e = dravya_ramberg_osgood_stress(f64_abs(a[0]), f64_abs(a[1]), 1.0 + f64_abs(a[2]), a[3], out, 0);
+    return 0;
+}
+fn _neuber_ramberg_osgood(a: *f64, out: *f64): i64 {
+    out[0] = 0.0;
+    out[1] = 0.0;
+    var e = dravya_neuber_ramberg_osgood(a[0], a[1], f64_abs(a[2]), f64_abs(a[3]), f64_abs(a[4]), out, out + 1, 0);
+    return 0;
+}
+fn _stress_amplitude_mean(a: *f64, out: *f64): i64 {
+    var x, y = dravya_stress_amplitude_mean(a[0], a[1]);
+    out[0] = x;
+    out[1] = y;
+    return 0;
+}
+fn _drucker_prager_from_mohr_coulomb(a: *f64, out: *f64): i64 {
+    var x, y = dravya_drucker_prager_from_mohr_coulomb(a[0], a[1]);
+    out[0] = x;
+    out[1] = y;
+    return 0;
+}
+fn _sn_interpolate(a: *f64, out: *f64): i64 {
+    out[0] = 0.0;
+    var some = dravya_sn_interpolate(a + 1, 5, a[0], out);
+    return 0;
+}
+fn _stress_add(a: *f64, out: *f64): i64 {
+    dravya_stress_add(_stress(a), _stress(a + 6), out);
+    return 0;
+}
+fn _stress_sub(a: *f64, out: *f64): i64 {
+    dravya_stress_sub(_stress(a), _stress(a + 6), out);
+    return 0;
+}
+fn _stress_scale(a: *f64, out: *f64): i64 {
+    dravya_stress_scale(_stress(a), a[6], out);
+    return 0;
+}
+fn _stress_deviatoric(a: *f64, out: *f64): i64 {
+    dravya_stress_deviatoric(_stress(a), out);
+    return 0;
+}
+fn _strain_deviatoric(a: *f64, out: *f64): i64 {
+    dravya_strain_deviatoric(a, out);
+    return 0;
+}
+fn _verdicts(a: *f64, out: *f64): i64 {
+    out[0] = f64_from(dravya_von_mises_check(_stress(a), a[6]) + dravya_tresca_check(_stress(a), a[6])
+      + dravya_drucker_prager_check(_stress(a), a[6], a[7]));
+    return 0;
+}
+
+# Whether one of the first n words at a is b.
+fn among(a: *i64, n, b): i64 {
+    var k = 0;
+    while (k < n) {
+        if (a[k] == b) { return 1; }
+        k = k + 1;
+    }
+    return 0;
+}
+
+# Runs f(a, out) for `n` random numbers at `a` and `cells` results: first with finite ones, which must give numbers when
+# `claim` is 1; then with a NaN among them, and then with an infinity too, where a NaN has to be the one NaN. With
+# `claim` 2 a result may also be an argument that is only carried over.
+fn records(name: cstring, f, n, cells, claim): i64 {
+    var a: i64[24];
+    var out: i64[24];
+    var again: i64[24];
+    var round = 0;
+    while (round < 400) {
+        var k = 0;
+        while (k < n) { a[k] = finite(); k = k + 1; }
+        var pass = 0;
+        while (pass < 3) {
+            if (pass == 1) { a[below(n)] = 0x7FF0000000000001 ^ (roll() & 0x800FFFFFFFFFFFFF); }
+            if (pass == 2) { a[below(n)] = _DRX_INF_BITS | (roll() & (1 << 63)); }
+            k = 0;
+            while (k < 24) { out[k] = FENCE; again[k] = FENCE; k = k + 1; }
+            fncall2(f, &a, &out);
+            fncall2(f, &a, &again);
+            want(memeq(&out, &again, 192) == 1, "another result the second time", name);
+            k = 0;
+            while (k < 24) {
+                if (k >= cells) { want(out[k] == FENCE, "a write past the end", name); }
+                elif (is_nan(out[k]) == 1) {
+                    want(out[k] == _DRX_NAN_BITS || claim == 2 && among(&a, n, out[k]) == 1, "another NaN", name);
+                    want(pass > 0 || claim != 1, "NaN from numbers", name);
+                } else { want(out[k] != FENCE, "nothing in a cell", name); }
+                k = k + 1;
+            }
+            pass = pass + 1;
+        }
+        round = round + 1;
+    }
+    return 0;
+}
+
+# Progressive failure of random plies under a random load, which may not be numbers: it ends, and says one of the three
+# ends.
+fn failures(rounds): i64 {
+    var plies: i64[33];
+    var loads: i64[3];
+    var factors: i64[4];
+    var r: DravyaProgressiveFailureResult;
+    var round = 0;
+    while (round < rounds) {
+        var n = 1 + below(3);
+        var k = 0;
+        while (k < 11 * n) { plies[k] = finite(); k = k + 1; }
+        k = 0;
+        while (k < 3) { loads[k] = finite(); k = k + 1; }
+        k = 0;
+        while (k < 4) { factors[k] = finite() & 0x3FEFFFFFFFFFFFFF; k = k + 1; }
+        if (below(8) == 0) { loads[below(3)] = 0x7FF0000000000001; }
+        if (below(8) == 0) { plies[below(11 * n)] = 0xFFF0000000000001; }
+        want(dravya_progressive_failure(_dravya_ply(&plies, 0), n, &loads, &factors, 10, &r) == DRAVYA_ERR_NONE,
+          "an error",
+          "progressive_failure");
+        want(r.iterations >= 1 && r.iterations <= 10, "more passes than allowed", "progressive_failure");
+        want((r.converged | r.collapsed | 1) == 1, "neither yes nor no", "progressive_failure");
+        want(r.fiber_failed.len == n && r.matrix_failed.len == n && r.plies.len == n, "lists of another length",
+          "progressive_failure");
+        dravya_progressive_failure_result_drop(&r);
+        round = round + 1;
+    }
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    records("safety_factor", &_safety_factor, 7, 1, 1);
+    records("safety_factor_tresca", &_safety_factor_tresca, 7, 1, 1);
+    records("lamina_nu21", &_lamina_nu21, 9, 1, 1);
+    records("max_stress_failure_index", &_max_stress_failure_index, 12, 1, 1);
+    records("max_strain_failure_index", &_max_strain_failure_index, 8, 1, 1);
+    records("tsai_hill_failure_index", &_tsai_hill_failure_index, 12, 1, 1);
+    records("tsai_wu_failure_index", &_tsai_wu_failure_index, 12, 1, 0);
+    records("tsai_wu_failure_index_custom", &_tsai_wu_failure_index_custom, 13, 1, 0);
+    records("isotropic_hardening_current_yield", &_isotropic_hardening_current_yield, 4, 1, 1);
+    records("combined_hardening_current_yield", &_combined_hardening_current_yield, 6, 1, 1);
+    records("johnson_cook_flow_stress", &_johnson_cook_flow_stress, 11, 1, 0);
+    records("neo_hookean_strain_energy", &_neo_hookean_strain_energy, 4, 1, 0);
+    records("neo_hookean_uniaxial_stress", &_neo_hookean_uniaxial_stress, 3, 1, 0);
+    records("neo_hookean_uniaxial_tangent", &_neo_hookean_uniaxial_tangent, 3, 1, 0);
+    records("miners_rule", &_miners_rule, 10, 1, 1);
+    records("marin_corrected_endurance", &_marin_corrected_endurance, 6, 1, 1);
+    records("mineral_fractions_to_density", &_mineral_fractions_to_density, 8, 1, 1);
+    records("material_shear_modulus", &_material_shear_modulus, 9, 1, 1);
+    records("material_bulk_modulus", &_material_bulk_modulus, 9, 1, 1);
+    records("material_lame_lambda", &_material_lame_lambda, 9, 1, 1);
+    records("material_thermal_strain", &_material_thermal_strain, 10, 1, 1);
+    records("material_thermal_stress", &_material_thermal_stress, 10, 1, 1);
+    records("hashin_failure", &_hashin_failure, 12, 4, 1);
+    records("hashin_failure_with_alpha", &_hashin_failure_with_alpha, 13, 4, 1);
+    records("transform_stress_to_material", &_transform_stress_to_material, 4, 3, 1);
+    records("stress_from_strain_3d", &_stress_from_strain_3d, 15, 6, 1);
+    records("strain_from_stress_3d", &_strain_from_stress_3d, 15, 6, 1);
+    records("elastic_perfectly_plastic", &_elastic_perfectly_plastic, 3, 2, 1);
+    records("bilinear_hardening", &_bilinear_hardening, 4, 3, 0);
+    records("isotropic_hardening_apply_uniaxial", &_isotropic_hardening_apply_uniaxial, 6, 5, 2);
+    records("kinematic_hardening_apply_uniaxial", &_kinematic_hardening_apply_uniaxial, 6, 5, 2);
+    records("combined_hardening_apply_uniaxial", &_combined_hardening_apply_uniaxial, 8, 7, 2);
+    records("neo_hookean_from_moduli", &_neo_hookean_from_moduli, 2, 2, 1);
+    records("neo_hookean_from_elastic", &_neo_hookean_from_elastic, 2, 2, 1);
+    records("orthotropic_from_isotropic", &_orthotropic_from_isotropic, 2, 9, 2);
+    records("ramberg_osgood_stress", &_ramberg_osgood_stress, 4, 1, 1);
+    records("neuber_ramberg_osgood", &_neuber_ramberg_osgood, 5, 2, 1);
+    records("stress_amplitude_mean", &_stress_amplitude_mean, 2, 2, 1);
+    records("drucker_prager_from_mohr_coulomb", &_drucker_prager_from_mohr_coulomb, 2, 2, 1);
+    records("sn_interpolate", &_sn_interpolate, 11, 1, 0);
+    records("stress_add", &_stress_add, 12, 6, 1);
+    records("stress_sub", &_stress_sub, 12, 6, 1);
+    records("stress_scale", &_stress_scale, 7, 6, 1);
+    records("stress_deviatoric", &_stress_deviatoric, 6, 6, 1);
+    records("strain_deviatoric", &_strain_deviatoric, 6, 6, 1);
+    records("verdicts", &_verdicts, 8, 1, 1);
+    failures(60);
+    extreme = 1;
+    failures(60);
+    want(_drx_full_count == 0, "was full", "a workspace");
+    if (bad > 0) {
+        print_num(bad);
+        println(" properties do not hold");
+        return 1;
+    }
+    println("fuzz: ok");
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

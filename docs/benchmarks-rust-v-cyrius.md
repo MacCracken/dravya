@@ -49,4 +49,30 @@ take them again on an idle computer before a release.
 | `constitutive/kin_hardening_cycle` | 33.4 | 43,244 |
 | `constitutive/ramberg_osgood_stress_n20` | 137 | 127,525 |
 
+## 2.0.0 against 2.0.1
+
+Taken on 2026-12-23 while other programs kept 51 to 76 processes busy, so that the clock was lower than for the table above: only
+the two columns here can be compared. Each is the least of 48 runs, 24 on each of two cores, the two versions in turn. µs per call:
+
+| Bench | 2.0.0 | 2.0.1 | First core | Second core |
+|---|---:|---:|---:|---:|
+| `constitutive/ramberg_osgood_strain` | 103 | 8.3 | −91 % | −92 % |
+| `constitutive/ramberg_osgood_stress` | 614 | 50.1 | −92 % | −92 % |
+| `constitutive/ramberg_osgood_stress_n20` | 204 | 16.7 | −92 % | −91 % |
+| `fatigue/neuber_ramberg_osgood` | 691 | 59.3 | −91 % | −91 % |
+| `fatigue/miners_rule_100` | 219 | 128 | −42 % | −41 % |
+| `fracture/paris_law_life` | 307 | 194 | −41 % | −37 % |
+| `composite/progressive_failure_4ply` | 6,083 | 4,553 | −26 % | −25 % |
+| `fatigue/basquin_cycles` | 104 | 94.1 | −11 % | −7 % |
+| `material/temp_dependent_at_temperature` | 17.7 | 21.3 | +18 % | +21 % |
+| `stress/j2` | 3.4 | 4.1 | +14 % | +19 % |
+| `stress/deviatoric` | 7.3 | 8.6 | +20 % | +18 % |
+| `constitutive/bilinear_hardening` | 6.6 | 7.6 | +15 % | +15 % |
+| `fatigue/extract_turning_points_1000` | 16.6 | 18.0 | +9 % | +15 % |
+| `stress/von_mises` | 7.8 | 8.3 | +5 % | +6 % |
+| `beam/euler_buckling` | 3.1 | 3.3 | +8 % | +5 % |
+
+The Ramberg-Osgood functions and Neuber's rule are faster because whole powers are products now, not a logarithm and an
+exponential. The other 21 benches moved by 6 % or less, but for `hookes_law`, a single product: 18 ns, was 14.
+
 1.2.1's own record is `rust-old/bench-history.csv`.

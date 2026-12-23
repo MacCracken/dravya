@@ -1,7 +1,7 @@
 # beam.cyr — beams and shafts: deflection, stress, buckling and the constants of a section.
 #
-# Any consistent set of units will do. A formula whose divisor is exactly 0 returns 0.0 and warns; a small section, a
-# wire or a thin strip, is computed like any other.
+# Any consistent set of units will do. A formula whose divisor is exactly 0 returns 0.0 and warns, or a NaN for a NaN
+# above it; a small section, a wire or a thin strip, is computed like any other.
 
 # c * load * length^k / (n E I).
 fn _dravya_deflection(c, load: f64, length: f64, k, n, e: f64, i: f64, what: cstring): f64 {

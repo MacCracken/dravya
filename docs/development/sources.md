@@ -1,42 +1,157 @@
 # Sources of the numbers
 
-Where each constant in the library comes from, and whether it was checked against that source during the port. A value marked
-*open* is 1.2.1's, kept because nothing better was at hand; it needs its source looked up.
+Where each constant in the library comes from. Every number below was read in the linked document, or in the one named after it,
+unless the text says otherwise. 1.2.1's value of each is in [conflicts.md](conflicts.md), under *Material values*.
 
-## Checked
+The materials are typical or nominal products at room temperature, for pictures and first estimates. Whoever needs a certain
+alloy and temper should make a material of its own certificate with `dravya_material_new`.
+
+## Materials
+
+| Material | Product | E, GPa | ν | Yield, MPa | Tensile, MPa | Density, kg/m³ | Expansion, 1e-6/K |
+|---|---|---|---|---|---|---|---|
+| steel | ASTM A36, hot-rolled | 200 [1] | 0.3 [2] | 250 [3] | 400 [3] | 7850 [4] | 12 [2] |
+| aluminum | 6061-T6 | 68.9 [5] | 0.33 [6] | 276 [5] | 310 [5] | 2700 [5] | 23.6 [5] |
+| copper | C11000, annealed, OS050 | 117 [7] | 0.346 [8] | 69 [7] | 221 [7] | 8910 [7] | 16.9 [7] |
+| titanium | Ti-6Al-4V, annealed | 113.8 [9] | 0.31 [6] | 880 [9] | 950 [9] | 4430 [9] | 8.6 [9] |
+| glass | soda-lime float, annealed | 70 [10] | 0.2 [10] | 45 [10] | 45 [10] | 2500 [10] | 9 [10] |
+| rubber | natural, black-filled, 60 IRHD | 0.00445 [11] | 0.4997 [11] | 26 [11] | 26 [11] | 1091 [11] | 120 [12] |
+| concrete | plain, C30/37, 28 days | 33 [13] | 0.2 [13] | 2.9 [13] | 2.9 [13] | 2350 [14] | 10 [13] |
+| oak | white oak, 12 % moisture, along the grain | 12.3 [15] | 0.369 [15] | 51.3 [15] | 105 [15] | 762 [16] | 4.9 [17] |
+| carbon fiber | T300/5208, unidirectional, 70 % fiber | 181 [18] | 0.28 [18] | 1500 [19] | 1500 [19] | 1600 [18] | 0.02 [20] |
+| stainless steel | 304, annealed | 200 [21] | 0.29 [22] | 240 [21] | 620 [21] | 7900 [21] | 16.6 [21] |
+| gray cast iron | FG 300, in tension | 135 [23] | 0.26 [23] | 195 [23] | 300 [23] | 7250 [23] | 11 [23] |
+| brass | C36000, annealed, O61, 25 mm rod | 96.5 [24] | 0.32 | 124 [24] | 338 [24] | 8500 [24] | 20.5 [24] |
+| HDPE | PE100, 23 °C, short load | 1.1 [25] | 0.45 [26] | 23 [25] | 33 [27] | 960 [25] | 180 [25] |
+
+What a number means where the column does not say it:
+
+- **Steel**: the strengths are the standard's least ones. The rest are design values.
+- **Copper, brass**: yield at 0.5 % extension under load, not at 0.2 % offset. Copper's Poisson's ratio was measured on oxygen-free
+  copper; none for C11000 was found.
+- **Glass**: both strengths are the characteristic bending strength for a short load. Glass does not yield.
+- **Rubber**: both strengths are the tensile strength at break, 560 % longer. E is the slope at small strain.
+- **Concrete**: both strengths are the mean tensile strength f_ctm. 1.2.1 had 30 MPa in both, which is the *compressive* strength
+  f_ck: as a tensile strength it was ten times too high.
+- **Oak**: yield is the crushing strength in compression, ultimate the modulus of rupture in bending.
+- **Carbon fiber**: brittle, so its yield strength is the ultimate one.
+- **Cast iron**: yield is the 0.1 % proof stress. 1.2.1's 276 MPa was no proof stress but 40 ksi, the least *tensile* strength
+  that ASTM class 40 is named for. No opened source prints a proof stress for class 40, so the preset is now the neighbouring
+  grade FG 300 of IS 210, whose six numbers all stand in one annex.
+- **HDPE**: ultimate is the stress at break of another PE100 resin.
+- **Expansion** is a mean from 20 to 100 °C, but for glass and brass (to 300 °C), cast iron (to 200 °C) and oak (2 to 34 °C).
+  For rubber, concrete, carbon fiber and HDPE the sources print no range.
+
+Weak spots, should somebody find a better source:
+
+- **Brass, Poisson's ratio**: no measurement found. 0.32 follows from the sheet's own E and G, 14000 / (2 × 5300) - 1, and is
+  uncertain by about 0.05.
+- **Rubber, expansion**: from one old handbook, and probably low: unfilled natural rubber is near 210e-6.
+- **Oak, expansion**: measured in 1868 on dry oak.
+- **Titanium, expansion**: [TIMET](https://www.timet.com/documents/datasheets/alpha-and-beta-alloys/timetal-6-4.pdf) prints
+  9.0e-6 for 0 to 100 °C. dravya keeps the 8.6e-6 of the sheet that its other numbers are from.
+- **Stainless steel 304, strengths**: typical values differ from mill to mill;
+  [Cleveland-Cliffs](https://d1io3yog0oux5.cloudfront.net/_7ce3a04c09e74bf31ff5f89fc888db25/clevelandcliffs/db/1190/10510/file/CLF_ProductData_304-304LSS_052021.pdf)
+  has 241 and 586 MPa.
+
+Six numbers that 2.0.0 had for copper and titanium were replaced, by better sources. Copper's were quoted from MakeItFrom (120 GPa, 0.34, 220 MPa), which
+could not be opened itself; the Copper Development Association's sheet for the same temper could. Titanium's Poisson's ratio of
+0.342 contradicts its own sheet, whose E and G give 0.293; MIL-HDBK-5J and the mill both print 0.31.
+
+[1]: https://enme.umd.edu/~ccfu/ref/a360-16-spec-and-commentary.pdf
+[2]: https://www.phd.eng.br/wp-content/uploads/2015/12/en.1993.1.1.2005.pdf
+[3]: https://cdn.thepipingmart.com/wp-content/uploads/2022/01/astm-a36-asme-sa36.pdf
+[4]: https://www.phd.eng.br/wp-content/uploads/2015/12/en.1993.1.2.2005.pdf
+[5]: https://www.aerospacemetals.com/wp-content/uploads/2023/06/Aluminum-6061-T6-6061-T651.pdf
+[6]: https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/download.php?spec=MIL_HDBK_5J.139.pdf
+[7]: https://alloys.copper.org/alloy/C11000
+[8]: https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nistmonograph177.pdf
+[9]: https://www.aerospacemetals.com/wp-content/uploads/2023/07/Titanium-Ti-6Al-4V-Grade-5-Annealed.pdf
+[10]: https://www.agc-yourglass.com/sites/default/files/2024-12/TDS_Planibel_1224_EN.pdf
+[11]: https://www.eng.buffalo.edu/mceer-reports/06/06-SP07.pdf
+[12]: https://everyspec.com/MIL-HDBK/MIL-HDBK-0099-0199/MIL-HDBK-149B_18243/
+[13]: https://www.phd.eng.br/wp-content/uploads/2015/12/en.1992.1.1.2004.pdf
+[14]: https://site.abece.com.br/wp-content/uploads/2023/09/fib_Bull65_NMG.pdf
+[15]: https://research.fs.usda.gov/download/treesearch/62244.pdf
+[16]: https://research.fs.usda.gov/download/treesearch/62243.pdf
+[17]: https://flore.unifi.it/bitstream/2158/1163235/1/article%20thermal%20expansion.pdf
+[18]: https://archive.org/details/DTIC_ADA067544
+[19]: https://archive.org/details/DTIC_ADA157710
+[20]: https://www.3ds.com/assets/invest/2023-11/abaqus-orthotropic-material-interactions-zero-thermal-expansion-laminates-13.pdf
+[21]: https://ncsx.pppl.gov/NCSX_Engineering/Materials/StainlessSteel/302_305data.pdf
+[22]: https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir80-1627.pdf
+[23]: https://law.resource.org/pub/in/bis/S10/is.210.2009.pdf
+[24]: https://alloys.copper.org/alloy/C36000
+[25]: https://richkunststoffen.nl/wp-content/uploads/2025/03/AABDB3620F22452588159485B0A533B9-1.pdf
+[26]: https://clvr.imiscloud.com/common/Uploaded%20files/1-PPI/Manuals-Design%20Guides/Handbook%20of%20PE%20Pipe/SECOND_EDITION_HANDBOOK_OF_PE_PIPE_2008/Chapter_3__-_Material_Properties/Chapter%203%20-%20Material%20Properties.pdf
+[27]: https://www.chemchina.com/Portals/0/UploadFiles/Images/ProductZhInt/202008/da11eeb5-cfa4-4ed8-998c-3550ec454aad.pdf
+
+| | Document | Where in it |
+|---|---|---|
+| [1] | ANSI/AISC 360-16 | Table B4.1b |
+| [2] | EN 1993-1-1:2005 | 3.2.6(1) |
+| [3] | ASTM A36/A36M, a copy | Table 2 |
+| [4] | EN 1993-1-2:2005 | 3.2.2(1) |
+| [5] | Aerospace Specification Metals, 6061-T6 | Aluminum Association's typical values |
+| [6] | MIL-HDBK-5J | Tables 3.6.2.0(b1) and 5.4.1.0(b) |
+| [7] | Copper Development Association, C11000 | temper OS050 |
+| [8] | NIST Monograph 177 | Table 6.9 |
+| [9] | Aerospace Specification Metals, Ti-6Al-4V, annealed | |
+| [10] | AGC Planibel, clear float glass to EN 572-1 | 3.2 and 3.3 |
+| [11] | MCEER-06-SP07, chapter 6, after Lindley | Tables 6-1 and 6-2a |
+| [12] | MIL-HDBK-149B | Data Sheet 17 |
+| [13] | EN 1992-1-1:2004 | Table 3.1 and 3.1.3 |
+| [14] | fib Bulletin 65, Model Code 2010 | Table 5.1-1 |
+| [15] | USDA Wood Handbook, FPL-GTR-282, chapter 5 | Tables 5-2 and 5-3a |
+| [16] | the same, chapter 4 | Table 4-6a |
+| [17] | Goli et al. 2019, quoting Villari 1868 | Table 1 |
+| [18] | Tsai & Hahn, AFML-TR-78-201 | Table 7 |
+| [19] | Tsai & Massard, AFWAL-TR-84-4183 | Table 10.1A |
+| [20] | Wocke 2013, reprinting Tsai's table | Table 1 |
+| [21] | Allegheny Ludlum, Stainless Steels 302, 304, 304L, 305 | |
+| [22] | Ledbetter, NBSIR 80-1627 | Table 4 |
+| [23] | IS 210:2009 | Annex C |
+| [24] | Copper Development Association, C36000 | temper O61 |
+| [25] | SIMONA PE 100 black, 2018 | |
+| [26] | PPI Handbook of PE Pipe, 2nd edition, chapter 3 | Poisson's ratio |
+| [27] | Qenos Alkadyne HDF193B | |
+
+## Laminas and progressive failure
+
+| Constants | Source | Checked against |
+|---|---|---|
+| T300/BSL914C, all nine values | Soden, Hinton & Kaddour 1998, World-Wide Failure Exercise | [Bhuiyan et al. 2018, Table I](https://www.eecs.uwyo.edu/~larsko/papers/bhuiyan_machine_2018.pdf), which quotes them |
+| E-glass/epoxy, 55 % fiber, all nine values | fib Bulletin 40, Gibson, and Daniel & Ishai | [Qureshi 2022, Table 4](https://www.mdpi.com/2079-6439/10/3/27), which has all nine in one table and names the three |
+| Degradation factors 0.07 and 0.14 on E1, 0.2 and 0.4 on E2 and G12, for tension and compression | Tan & Perez 1993, pp. 1051-1052, after Tan 1991 | [the paper](https://repositorio.comillas.edu/items/1e02d08d-32a0-43f1-9051-cf010aa0575c). They are fits to AS4/3502 with a hole. 1.2.1 used 0.07 for fibers in both signs and 0.14 for the matrix, which is Tan's factor for *fibers* in compression |
+
+## Fracture
+
+| Constants | Source | Checked against |
+|---|---|---|
+| Edge crack factor 1.1215222552... | the exact solution for a half-plane (Wigglesworth 1957, Koiter 1965; neither paper was at hand) | computed to 36 digits by `scripts/truth/edge.py`; [arXiv 2502.12367](https://arxiv.org/html/2502.12367v1) prints 1.1215222 |
+| Two cracks at a hole: 1.93, 0.539 | Schijve 1983, Eq. 5 | [the report, p. 2](https://resolver.tudelft.nl/uuid:7f2e8654-b9e4-4ec2-8b7c-a8ab12a6fb10); within 0.3 % of Rooke & Tweed's solution as [DST-Group-RR-0437, App. C](https://www.afgrow.net/downloads/documents/Beta-Factors-for-Collinear-Asymmetrical-Cracks-Emanating-from-an-Offset-Circular-Hole-in-a-Rectangular-Plate.pdf) prints it, which `tests/rust_tests_records.tcyr` holds it to. Tada's fit of 1.2.1 is 1 % high for short cracks and 2.1 % low near a = 1.5 r |
+| Centre crack in a finite width: 0.025, 0.06 | Tada; his handbook was not at hand | the formula in DST-Group-RR-0437, Eq. 14, and its 0.1 % in [LLNL-JRNL-501931](https://www.osti.gov/servlets/purl/1111131) |
+
+## Fatigue
+
+| Constants | Source | Checked against |
+|---|---|---|
+| Marin size factor 1.24 d^-0.107, 1.51 d^-0.157 | Shigley: Eq. 6-20 up to the 10th edition, 6-19 in the 11th | [solution manual, ch. 6](https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH6.pdf). The factor 1 below 7.62 mm is the library's; the printed fit starts at 2.79 mm |
+| Surface factors | Shigley, 7th to 10th editions | [ch. 6](https://highered.mheducation.com/sites/dl/free/0072520361/82835/samplechapter7.pdf). The 11th edition prints other pairs: ground 1.38 and -0.067, machined 3.04 and -0.217, hot-rolled 38.6 and -0.650 |
+| Endurance limit: half the strength, 700 MPa from 1400 MPa on | Shigley, Eq. 6-8 | the same |
+| Reliability 1 - 0.08 z | Shigley | z of 90 % is 1.282, of 99.9 % 3.090 ([NIST](https://www.itl.nist.gov/div898/handbook/eda/section3/eda3672.htm)) |
+
+## Plasticity
 
 | Constants | Source | Checked against |
 |---|---|---|
 | Johnson-Cook, OFHC copper and 4340 steel | Johnson & Cook 1983, Table 1 | [the paper's page image](https://ia800406.us.archive.org/4/items/AConstitutiveModelAndDataForMetals/A%20constitutive%20model%20and%20data%20for%20metals_text.pdf) |
-| Johnson-Cook, Ti-6Al-4V: 1098, 1092 MPa, 0.93, 0.014, 1.1; melting at 1605 C | Lesuer 1999, Tables 7 and 8 | [the report](https://digital.library.unt.edu/ark:/67531/metadc623770/m2/1/high_res_d/11977.pdf) |
-| T300/BSL914C lamina, all nine values | Soden, Hinton & Kaddour 1998, World-Wide Failure Exercise | [Bhuiyan et al. 2018, Table I](https://www.eecs.uwyo.edu/~larsko/papers/bhuiyan_machine_2018.pdf), which quotes them |
-| Edge crack factor 1.1215222552... | the exact solution for a half-plane (Wigglesworth 1957, Koiter 1965; neither paper was at hand) | computed to 36 digits by `scripts/truth/edge.py`; [arXiv 2502.12367](https://arxiv.org/html/2502.12367v1) prints 1.1215222 |
-| Marin size factor 1.24 d^-0.107, 1.51 d^-0.157 | Shigley, Eq. 6-20 | [solution manual, ch. 6](https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH6.pdf) |
-| Bone strength 137 a^1.88, 114 a^1.72 MPa, limit 0.317 g/cm3 | Keyak et al. | [Trabelsi & Yosibash 2010](https://www.researchgate.net/publication/44570193_Predicting_the_yield_of_the_proximal_femur_using_high-order_finite-element_analysis_with_inhomogeneous_orthotropic_material_properties), which quotes them |
-| Ash density 0.6 of the apparent density | Schileo et al. 2008: 0.598 for cortical bone, taken for all | [abstract](https://pubmed.ncbi.nlm.nih.gov/18606417/); trabecular bone gave 0.459 +- 0.100, and 0.598 in smaller specimens |
-| Bone modulus 3790 rho^3 MPa at 1/s | Carter & Hayes 1977 | [Yosibash et al. 2007, Table 1](https://www.tau.ac.il/~yosibash/papers/JB_07.pdf) gives 2875 rho^3, which is 3790 x 0.01^0.06 |
-| Aluminum 6061-T6: yield, tensile strength, density | datasheet; its Poisson's ratio and expansion were not in it | [ASM](https://www.aerospacemetals.com/wp-content/uploads/2023/06/Aluminum-6061-T6-6061-T651.pdf) |
-| Stainless steel 304 | datasheet | [ASM](https://www.aerospacemetals.com/wp-content/uploads/2023/07/AISI-Type-304-Stainless-Steel.pdf) |
-| Titanium Ti-6Al-4V, annealed, all six values: 113.8 GPa, 0.342, 880 and 950 MPa, 4430 kg/m3, 8.6e-6 /K (20 to 100 C) | datasheet | [ASM](https://www.aerospacemetals.com/wp-content/uploads/2023/07/Titanium-Ti-6Al-4V-Grade-5-Annealed.pdf). 1.2.1 had 114 GPa and 0.33 |
-| Copper C11000, annealed (OS050): 120 GPa, 0.34, 69 and 220 MPa, 17e-6 /K | ASM Handbook vol. 2 (1993) | [MakeItFrom](https://www.makeitfrom.com/material-properties/Annealed-OS050-C11000-Copper), which names it, as quoted by a search engine: the page refuses automated readers. 1.2.1 had 117 GPa, 62 and 210 MPa |
+| Johnson-Cook, Ti-6Al-4V: 1098, 1092 MPa, 0.93, 0.014, 1.1; melting at 1605 °C | Lesuer 1999, Tables 7 and 8 | [the report](https://digital.library.unt.edu/ark:/67531/metadc623770/m2/1/high_res_d/11977.pdf) |
 
-## Checked, and a little different
+## Bone
 
-The library keeps 1.2.1's value in each. Published values differ between sources, and these are not proved wrong; whoever
-needs a certain alloy and temper should make a material of its own certificate.
-
-| Value | dravya | Source |
+| Constants | Source | Checked against |
 |---|---|---|
-| Brass C36000, E | 100 GPa | 97 GPa ([E-Z Lok](https://www.ezlok.com/brass-properties)); 117 GPa ([AZoM](https://www.azom.com/article.aspx?ArticleID=6391)) |
-| Gray cast iron class 40, Poisson's ratio and tensile strength | 0.26, 293 MPa | 0.24 in tension ([MES](https://www.mesinc.net/wp-content/uploads/2025/03/Gray-Iron-Mechanical-Properties-and-Property-Comparisons.pdf)); 295 MPa ([Nuclear Power](https://nuclear-power.com/nuclear-engineering/metals-what-are-metals/cast-iron/gray-iron-gray-cast-iron/properties-of-gray-cast-iron)) |
-
-## Open
-
-- E-glass/epoxy lamina: 39, 8.6, 3.8 GPa, 0.28; 1080, 620, 39, 128, 89 MPa. Thought to be Daniel & Ishai's table of typical
-  unidirectional composites; the book was not at hand.
-- Gray cast iron's yield strength, 276 MPa. 1.2.1 calls it the 0.2 % proof stress, but 276 MPa is 40 ksi, the least *tensile*
-  strength that gives class 40 its name, so it may be the wrong property. A proof stress from a handbook is needed.
-- Degradation factors 0.07 (fiber) and 0.14 (matrix) of the progressive failure model: 1.2.1 gives no source.
-- Copper's density, 8960 kg/m3: pure copper's. One supplier gives 8.91 for C11000.
-- Structural steel, glass, rubber, concrete, oak, carbon fiber and HDPE: typical values, without a source in 1.2.1.
-- Tada's finite-width factor and the crack-at-a-hole fit: from Tada, Paris & Irwin's handbook, which was not at hand.
+| Modulus 3790 ρ³ MPa at 1/s | Carter & Hayes 1977, Eq. 5 | [the paper](https://www.jbjs.org/reader.php?rsuite_id=400151&type=pdf&name=954.pdf) |
+| Strength 137 a^1.88, 114 a^1.72 MPa, limit 0.317 g/cm³. An ultimate *compressive* strength that finite element models use as yield | Keyak et al. | [Wako et al. 2018, Table 1](https://pmc.ncbi.nlm.nih.gov/articles/PMC6069821/), and [Yosibash, Tal & Trabelsi 2010](https://www.researchgate.net/publication/44570193_Predicting_the_yield_of_the_proximal_femur_using_high-order_finite-element_analysis_with_inhomogeneous_orthotropic_material_properties), which quote them. It is low for dense cortical bone: 130 MPa at 1800 kg/m³ |
+| Ash density 0.6 of the apparent density | Schileo et al. 2008: 0.598 | [abstract](https://pubmed.ncbi.nlm.nih.gov/18606417/) |

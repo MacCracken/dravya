@@ -11,9 +11,13 @@ fn dravya_strain_new(s: *DravyaStrain, xx: f64, yy: f64, zz: f64, xy: f64, yz: f
 # No strain.
 fn dravya_strain_zero(s: *DravyaStrain): i64 { return _dravya_six_new(s, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }
 
-# out = a + b, a - b and a * factor, component by component. `out` may be an operand.
+# out = a + b, component by component. `out` may be `a` or `b`.
 fn dravya_strain_add(a: *DravyaStrain, b: *DravyaStrain, out: *DravyaStrain): i64 { return _dravya_six_add(a, b, out); }
+
+# out = a - b, component by component. `out` may be `a` or `b`.
 fn dravya_strain_sub(a: *DravyaStrain, b: *DravyaStrain, out: *DravyaStrain): i64 { return _dravya_six_sub(a, b, out); }
+
+# out = factor * a, component by component. `out` may be `a`.
 fn dravya_strain_scale(a: *DravyaStrain, factor: f64, out: *DravyaStrain): i64 {
     return _dravya_six_scale(a, factor, out);
 }
@@ -22,7 +26,7 @@ fn dravya_strain_scale(a: *DravyaStrain, factor: f64, out: *DravyaStrain): i64 {
 #must_use
 fn dravya_strain_volumetric(s: *DravyaStrain): f64 { return _dravya_six_trace(s); }
 
-# The deviatoric strain: the normal strains less their mean, and the shear strains as they are. `out` may be `s`.
+# The deviatoric strain: the normal strains less their mean, and the shear strains. `out` may be `s`.
 fn dravya_strain_deviatoric(s: *DravyaStrain, out: *DravyaStrain): i64 { return _dravya_six_deviatoric(s, out); }
 
 # Von Mises' equivalent strain: sqrt(2/3 (e_xx^2 + e_yy^2 + e_zz^2 + (xy^2 + yz^2 + xz^2) / 2)), with e the deviator.
@@ -60,8 +64,8 @@ fn _dravya_ln_ratio(w, a: f64, b: f64): *DrX { return _drx_ln(w, _drx_div(w, _dr
 #must_use
 fn dravya_true_strain(original: f64, deformed: f64): f64 {
     if (original <= 0.0 || deformed <= 0.0) {
-        return _dravya_warn("strain: true_strain: non-positive input (original={}, deformed={}), returning 0.0",
-          original, deformed);
+        return _dravya_fallback(_dravya_answer(0.0, original, deformed, 0.0),
+          "strain: true_strain: non-positive input (original={}, deformed={}), returning 0.0", original, deformed);
     }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
@@ -89,9 +93,11 @@ fn dravya_try_true_strain(original: f64, deformed: f64, out: *f64, err: *DravyaE
 #must_use
 fn dravya_strain_eq(a: *DravyaStrain, b: *DravyaStrain): i64 { return _dravya_cells_eq(a, b, 6); }
 
+# Appends the strain as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_strain_to_json(s: *DravyaStrain, out: *DravyaBuf): i64 { return _dravya_six_to_json(s, out); }
 
+# Reads the `n` bytes at `p` as a strain: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_strain_from_json(s: *DravyaStrain, p, n, err: *DravyaError): i64 {
     return _dravya_six_from_json(s, p, n, err);

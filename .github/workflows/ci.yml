@@ -27,6 +27,8 @@ jobs:
         parts: ["truth style build fuzz", "suites"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (pinned, as brahmanda's)
+        with:
+          persist-credentials: false
 
       - name: Python 3.14
         # scripts/truth/ needs the standard library only; written and checked on 3.14.
@@ -44,13 +46,17 @@ jobs:
           WINEDEBUG=-all WINEDLLOVERRIDES='mscoree=;mshtml=' wine wineboot --init
 
       - name: Install Cyrius toolchain
-        # cyrius.cyml's [package].cyrius is the one place that names the version.
+        # cyrius.cyml's [package].cyrius names the version. The installer is the one of that tag, 6.7.24, by its commit and its
+        # checksum, so that nothing else can run here: change both with the version.
+        env:
+          INSTALLER: https://raw.githubusercontent.com/MacCracken/cyrius/c2efdbe21ce6db2e67c980119cad156f167e0046/scripts/install.sh
+          INSTALLER_SHA256: a58e37cc80839a0b94ad60f04f42a28e4c921412d0a4396f89bbe43cf0c74ef7
         run: |
-          set -e
-          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          CYRIUS_VERSION="$(sed -n 's/^cyrius = "\(.*\)"/\1/p' cyrius.cyml)"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          curl -sSfo "$RUNNER_TEMP/install.sh" "$INSTALLER"
+          echo "$INSTALLER_SHA256  $RUNNER_TEMP/install.sh" | sha256sum -c -
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Every target must run here

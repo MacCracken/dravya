@@ -33,7 +33,8 @@ fn dravya_lamina_carbon_epoxy(l: *DravyaLamina): i64 {
     return _dravya_lamina_strengths(l, 1500000000.0, 900000000.0, 27000000.0, 200000000.0, 80000000.0);
 }
 
-# A usual E-glass/epoxy.
+# Typical E-glass/epoxy with 55 % of fiber (Qureshi, Fibers 10(3):27, 2022, Table 4, after fib Bulletin 40, Gibson, and
+# Daniel & Ishai).
 fn dravya_lamina_glass_epoxy(l: *DravyaLamina): i64 {
     _dravya_lamina_put(l, 39000000000.0, 8600000000.0, 3800000000.0, 0.28);
     return _dravya_lamina_strengths(l, 1080000000.0, 620000000.0, 39000000.0, 128000000.0, 89000000.0);
@@ -42,7 +43,7 @@ fn dravya_lamina_glass_epoxy(l: *DravyaLamina): i64 {
 # Minor Poisson's ratio: nu21 = nu12 E2 / E1. 0.0 for E1 = 0.
 #must_use
 fn dravya_lamina_nu21(l: *DravyaLamina): f64 {
-    if (l.e1 == 0.0) { return 0.0; }
+    if (l.e1 == 0.0) { return _dravya_answer(0.0, l.e2, l.nu12, 0.0); }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
     return _drx_quot(&w, _drx_ff(&w, l.nu12, l.e2), _drx_f(&w, l.e1));
@@ -54,7 +55,7 @@ fn _dravya_lamina_left(w, l: *DravyaLamina): *DrX {
 }
 
 # DRAVYA_ERR_INVALID_PARAMETER, naming the first bad field, unless the moduli and the strengths are positive and finite
-# and nu12^2 E2 / E1 < 1.
+# and nu12^2 E2 / E1 < 1. The moduli and the strengths are looked at first, nu12 last.
 #must_use
 fn dravya_lamina_validate(l: *DravyaLamina, err: *DravyaError): i64 {
     var fields = l;
@@ -82,28 +83,34 @@ fn dravya_lamina_validate(l: *DravyaLamina, err: *DravyaError): i64 {
 # The reduced stiffnesses times d, exact: Q11 d, Q12 d, Q22 d, Q66 d and d itself, as five numbers' addresses at `q`,
 # with d = E1 - nu12^2 E2, Q11 = E1^2 / d, Q12 = nu12 E1 E2 / d, Q22 = E1 E2 / d and Q66 = G12. A ply with E1 = 0 has no
 # coupling, and then d is 1, Q22 is E2 and the others but Q66 are 0. All but d are 0, with a warning, for a ply that
-# cannot be.
+# cannot be, and NaNs for one with a constant that is one: nu12 is not looked at for E1 = 0.
 fn _dravya_lamina_q(w, l: *DravyaLamina, q: *i64): i64 {
-    var nothing = _drx_i(w, 0);
+    var why = _dravya_lamina_q_quiet(w, l, q);
+    if (why == 1) { _dravya_warn("composite: lamina: negative modulus, returning zeros", 0.0, 0.0); }
+    if (why == 2) {
+        _dravya_warn("composite: lamina: inadmissible Poisson ratio nu12={}, returning zeros", l.nu12, 0.0);
+    }
+    return 0;
+}
+
+# The same without a warning: returns 1 for a negative modulus and 2 for an inadmissible ratio, both with zeros, else 0.
+fn _dravya_lamina_q_quiet(w, l: *DravyaLamina, q: *i64): i64 {
+    var nothing: *DrX = _drx_f(w, _dravya_answer(0.0, l.e1, l.e2, l.g12));
+    if (l.nu12 != l.nu12 && l.e1 != 0.0) { nothing = _drx_f(w, l.nu12); }
     q[0] = nothing;
     q[1] = nothing;
     q[2] = nothing;
     q[3] = nothing;
     q[4] = _drx_i(w, 1);
-    if (l.e1 < 0.0 || l.e2 < 0.0 || l.g12 < 0.0) {
-        _dravya_warn("composite: lamina: negative modulus, returning zeros", 0.0, 0.0);
-        return 0;
-    }
+    if (nothing.cls == _DRX_NAN) { return 0; }
+    if (l.e1 < 0.0 || l.e2 < 0.0 || l.g12 < 0.0) { return 1; }
     if (l.e1 == 0.0) {
         q[2] = _drx_f(w, l.e2);
         q[3] = _drx_f(w, l.g12);
         return 0;
     }
     var d: *DrX = _dravya_lamina_left(w, l);
-    if (d.cls == _DRX_NAN || _drx_sign(d) <= 0) {
-        _dravya_warn("composite: lamina: inadmissible Poisson ratio nu12={}, returning zeros", l.nu12, 0.0);
-        return 0;
-    }
+    if (_drx_sign(d) <= 0) { return 2; }
     var both = _drx_ff(w, l.e1, l.e2);
     q[0] = _drx_powi(w, l.e1, 2);
     q[1] = _drx_mulf(w, both, l.nu12);
@@ -117,7 +124,8 @@ fn _dravya_lamina_q(w, l: *DravyaLamina, q: *i64): i64 {
 # stress, into nine f64s: Q11 = E1 / (1 - nu12 nu21), Q22 = E2 / (1 - nu12 nu21), Q12 = nu12 Q22 and Q66 = G12.
 #
 # All zeros, with a warning, for a negative modulus or nu12 nu21 >= 1. A modulus may be 0, for a ply that has failed:
-# with E1 = 0 nothing couples the two directions, so Q12 is 0 as well (1.2.1 left nu12 E2 there).
+# with E1 = 0 nothing couples the two directions, so Q12 is 0 as well, whatever nu12 is (1.2.1 left nu12 E2 there). When
+# another of the four constants is a NaN, so are these four entries.
 fn dravya_lamina_stiffness_matrix(l: *DravyaLamina, out: *f64): i64 {
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
@@ -212,7 +220,7 @@ struct DravyaPly { lamina: DravyaLamina; angle: f64; thickness: f64; }
 
 const _DRAVYA_PLY_SIZE = 88;
 
-# Makes a ply.
+# Makes a ply. Nothing is checked: dravya_lamina_validate does that.
 fn dravya_ply_new(p: *DravyaPly, lamina: *DravyaLamina, angle: f64, thickness: f64): i64 {
     memcpy(p, lamina, _DRAVYA_LAMINA_SIZE);
     p.angle = angle;
@@ -242,7 +250,7 @@ fn _dravya_laminate_bottom(w, plies, n): *DrX {
 }
 
 # The laminate's A, B and D, each six cells in _dravya_sym's order, at `abd`. A sum whose terms cancel, as B's do in a
-# symmetric layup, is 0.
+# symmetric layup, is 0: that is any sum more than 2^250 times below its largest partial sum (ADR 002).
 fn _dravya_abd(w, plies, n, abd): i64 {
     var mark = _drx_mark(w);
     var size: i64[216];                            # eighteen cells: the largest partial sum so far
@@ -489,16 +497,16 @@ fn _dravya_no_strength(l: *DravyaLamina): i64 {
     return l.xt == 0.0 || l.xc == 0.0 || l.yt == 0.0 || l.yc == 0.0 || l.s12 == 0.0;
 }
 
-# |x| over the limit for its sign; infinite for a limit of 0.
+# |x| over the limit for its sign, that in tension for a NaN; infinite for a limit of 0.
 fn _dravya_share(x: f64, tension: f64, compression: f64): f64 {
     var limit: f64 = tension;
     if (x < 0.0) { limit = compression; }
-    if (limit == 0.0) { return _drx_from_bits(_DRX_INF_BITS); }
+    if (limit == 0.0) { return _dravya_answer(_drx_from_bits(_DRX_INF_BITS), x, 0.0, 0.0); }
     return _drx_fdiv(f64_abs(x), limit);
 }
 
 # Maximum stress criterion: the largest of |sigma1| / X, |sigma2| / Y and |tau12| / S, with the strengths of each
-# stress's sign. 1 or more is failure; infinite when a strength is 0, and a NaN for a NaN.
+# stress's sign. 1 or more is failure; infinite when a strength is 0, whatever the stress is.
 #must_use
 fn dravya_max_stress_failure_index(s: *DravyaPlyStress, l: *DravyaLamina): f64 {
     if (_dravya_no_strength(l) == 1) { return _drx_from_bits(_DRX_INF_BITS); }
@@ -509,7 +517,9 @@ fn dravya_max_stress_failure_index(s: *DravyaPlyStress, l: *DravyaLamina): f64 {
 # Strains a ply may reach; the compressive ones as positive numbers.
 struct DravyaStrainAllowables { eps1t: f64; eps1c: f64; eps2t: f64; eps2c: f64; gamma12_max: f64; }
 
-# Maximum strain criterion, likewise, for strains in the ply's own directions.
+# Maximum strain criterion, for strains in the ply's own directions: the largest of the three over the limit for its
+# sign. 1 or more is failure; infinite when a limit it takes is 0, the tension limit for a strain of 0; the limit for
+# the other sign is not looked at.
 #must_use
 fn dravya_max_strain_failure_index(eps1: f64, eps2: f64, gamma12: f64, allow: *DravyaStrainAllowables): f64 {
     var f: f64 = _dravya_nan_max(_dravya_share(eps1, allow.eps1t, allow.eps1c),
@@ -517,13 +527,20 @@ fn dravya_max_strain_failure_index(eps1: f64, eps2: f64, gamma12: f64, allow: *D
     return _dravya_nan_max(f, _dravya_share(gamma12, allow.gamma12_max, allow.gamma12_max));
 }
 
-# (n1 / d1) + (n2 / d2), rounded once.
-fn _dravya_two_quotients(w, n1, d1, n2, d2): f64 {
+# Whether n / d is 0 for d being infinite.
+#must_use
+fn _dravya_vanishes(n: *DrX, d: *DrX): i64 { return d.cls == _DRX_INF && n.cls <= _DRX_FINITE; }
+
+# (n1 / d1) + (n2 / d2), rounded once. An infinite d takes its term out.
+fn _dravya_two_quotients(w, n1, d1: *DrX, n2, d2: *DrX): f64 {
+    if (_dravya_vanishes(n1, d1) == 1) { return _drx_quot(w, n2, d2); }
+    if (_dravya_vanishes(n2, d2) == 1) { return _drx_quot(w, n1, d1); }
     return _drx_quot(w, _drx_add(w, _drx_mul(w, n1, d2), _drx_mul(w, n2, d1)), _drx_mul(w, d1, d2));
 }
 
 # Tsai-Hill: (sigma1^2 - sigma1 sigma2) / X^2 + (sigma2 / Y)^2 + (tau12 / S)^2, with the strengths of each stress's
-# sign. 1 or more is failure; infinite when one of the strengths it takes is 0.
+# sign, and that in tension for a NaN. 1 or more is failure; infinite when one of the strengths it takes is 0, whatever
+# the stress is. An infinite strength takes its term out.
 #must_use
 fn dravya_tsai_hill_failure_index(s: *DravyaPlyStress, l: *DravyaLamina): f64 {
     var x: f64 = l.xt;
@@ -534,10 +551,17 @@ fn dravya_tsai_hill_failure_index(s: *DravyaPlyStress, l: *DravyaLamina): f64 {
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
     var n = _drx_mulf(&w, _drx_gap(&w, s.sigma1, s.sigma2), s.sigma1);
+    var d = _drx_powi(&w, x, 2);
+    var m = _drx_powi(&w, s.sigma2, 2);
     var y2 = _drx_powi(&w, y, 2);
-    var x2 = _drx_powi(&w, x, 2);
-    n = _drx_add(&w, _drx_mul(&w, n, y2), _drx_mul(&w, _drx_powi(&w, s.sigma2, 2), x2));
-    return _dravya_two_quotients(&w, n, _drx_mul(&w, x2, y2), _drx_powi(&w, s.tau12, 2), _drx_powi(&w, l.s12, 2));
+    if (_dravya_vanishes(n, d) == 1) {
+        n = m;
+        d = y2;
+    } elif (_dravya_vanishes(m, y2) == 0) {
+        n = _drx_add(&w, _drx_mul(&w, n, y2), _drx_mul(&w, m, d));
+        d = _drx_mul(&w, d, y2);
+    }
+    return _dravya_two_quotients(&w, n, d, _drx_powi(&w, s.tau12, 2), _drx_powi(&w, l.s12, 2));
 }
 
 # Tsai-Wu with the usual interaction, f* = -1/2.
@@ -546,30 +570,47 @@ fn dravya_tsai_wu_failure_index(s: *DravyaPlyStress, l: *DravyaLamina): f64 {
     return dravya_tsai_wu_failure_index_custom(s, l, -0.5);
 }
 
+# x / t - x / c + x^2 / (t c) as one fraction, a numerator and a denominator, both exact. An infinite t or c takes the
+# terms out that it divides.
+fn _dravya_tsai_wu_axis(w, x: f64, t: f64, c: f64): (i64, i64) {
+    var n = _drx_f(w, x);
+    var a: *DrX = _drx_f(w, t);
+    var b: *DrX = _drx_f(w, c);
+    if (_dravya_vanishes(n, a) == 1 && _dravya_vanishes(n, b) == 1) { return (_drx_i(w, 0), _drx_i(w, 1)); }
+    if (_dravya_vanishes(n, a) == 1) { return (_drx_neg(w, n), b); }
+    if (_dravya_vanishes(n, b) == 1) { return (n, a); }
+    return (_drx_mul(w, n, _drx_add(w, _drx_sub(w, b, a), n)), _drx_mul(w, a, b));
+}
+
 # Tsai-Wu: F1 sigma1 + F2 sigma2 + F11 sigma1^2 + F22 sigma2^2 + F66 tau12^2 + 2 F12 sigma1 sigma2, with F1 = 1/Xt -
 # 1/Xc, F2 = 1/Yt - 1/Yc, F11 = 1/(Xt Xc), F22 = 1/(Yt Yc), F66 = 1/S^2 and F12 = f* sqrt(F11 F22). 1 or more is
 # failure; infinite when a strength is 0.
 #
 # f* = 0 leaves the interaction out, which is the more critical of the two only for sigma1 sigma2 > 0. The envelope is
-# closed for |f*| < 1.
+# closed for |f*| < 1. An infinite strength takes the terms it divides out.
 #must_use
 fn dravya_tsai_wu_failure_index_custom(s: *DravyaPlyStress, l: *DravyaLamina, f_star: f64): f64 {
     if (_dravya_no_strength(l) == 1) { return _drx_from_bits(_DRX_INF_BITS); }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
-    var p = _drx_ff(&w, l.xt, l.xc);
-    var q = _drx_ff(&w, l.yt, l.yc);
-    var a = _drx_mulf(&w, _drx_add(&w, _drx_gap(&w, l.xc, l.xt), _drx_f(&w, s.sigma1)), s.sigma1);
-    var b = _drx_mulf(&w, _drx_add(&w, _drx_gap(&w, l.yc, l.yt), _drx_f(&w, s.sigma2)), s.sigma2);
+    var a, p = _dravya_tsai_wu_axis(&w, s.sigma1, l.xt, l.xc);
+    var b, q = _dravya_tsai_wu_axis(&w, s.sigma2, l.yt, l.yc);
     var n = _drx_add(&w, _drx_mul(&w, a, q), _drx_mul(&w, b, p));
-    var pq = _drx_mul(&w, p, q);
+    var d = _drx_mul(&w, p, q);
+    var t2 = _drx_powi(&w, s.tau12, 2);
     var s2 = _drx_powi(&w, l.s12, 2);
-    n = _drx_add(&w, _drx_mul(&w, n, s2), _drx_mul(&w, _drx_powi(&w, s.tau12, 2), pq));
-    var d = _drx_mul(&w, pq, s2);
-    var both = _drx_scale(&w, _drx_mulf(&w, _drx_ff(&w, s.sigma1, s.sigma2), f_star), 1);
-    if (_drx_sign(both) == 0) { return _drx_quot(&w, n, d); }
-    both = _drx_div(&w, both, _drx_sqrt(&w, pq));
-    return _drx_out(_drx_settle(&w, _drx_add(&w, _drx_div(&w, n, d), both), both));
+    if (_dravya_vanishes(t2, s2) == 0) {
+        n = _drx_add(&w, _drx_mul(&w, n, s2), _drx_mul(&w, t2, d));
+        d = _drx_mul(&w, d, s2);
+    }
+    var both: *DrX = _drx_scale(&w, _drx_mulf(&w, _drx_ff(&w, s.sigma1, s.sigma2), f_star), 1);
+    var all = _drx_mul(&w, _drx_ff(&w, l.xt, l.xc), _drx_ff(&w, l.yt, l.yc));
+    if (both.cls == _DRX_ZERO || _dravya_vanishes(both, all) == 1) { return _drx_quot(&w, n, d); }
+    var root: *DrX = _drx_sqrt(&w, all);
+    if (root.apx == 0) {
+        return _drx_quot(&w, _drx_add(&w, _drx_mul(&w, n, root), _drx_mul(&w, both, d)), _drx_mul(&w, d, root));
+    }
+    return _drx_out(_drx_add(&w, _drx_div(&w, n, d), _drx_div(&w, both, root)));
 }
 
 # Stress in a ply's own directions from stress in the laminate's, for a ply turned by theta radians.
@@ -593,15 +634,23 @@ fn dravya_transform_stress_to_material(sigma_x: f64, sigma_y: f64, tau_xy: f64, 
 # Hashin's failure indices by mode; 1 or more is failure in that mode.
 struct DravyaHashinResult { fiber_tension: f64; fiber_compression: f64; matrix_tension: f64; matrix_compression: f64; }
 
-# (a / x)^2 + alpha (t / s)^2.
+# (a / x)^2 + alpha (t / s)^2, whatever t and s are for alpha = 0.
 fn _dravya_quadratic(a: f64, x: f64, t: f64, s: f64, alpha: f64): f64 {
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
+    if (alpha == 0.0) {
+        t = 0.0;
+        s = 1.0;
+    }
     var n2 = _drx_mulf(&w, _drx_powi(&w, t, 2), alpha);
     return _dravya_two_quotients(&w, _drx_powi(&w, a, 2), _drx_powi(&w, x, 2), n2, _drx_powi(&w, s, 2));
 }
 
 # Hashin's criterion for a ply in plane stress (Hashin 1980), with the shear in fiber tension, alpha = 1.
+#
+# With it the fiber index jumps at sigma1 = 0, from 0 to all of the shear's share. Where shear dominates and sigma1 is
+# only what the rounding of an angle leaves, as in a ply at 90 degrees, pi / 2 not being a binary64 number, that rest's
+# sign decides about the fibers. Take dravya_hashin_failure_with_alpha with 0 there.
 fn dravya_hashin_failure(s: *DravyaPlyStress, l: *DravyaLamina, out: *DravyaHashinResult): i64 {
     return dravya_hashin_failure_with_alpha(s, l, 1.0, out);
 }
@@ -615,7 +664,8 @@ fn dravya_hashin_failure(s: *DravyaPlyStress, l: *DravyaLamina, out: *DravyaHash
 #     matrix compression  (sigma2 / Yc)^2 + (tau12 / S)^2          for sigma2 < 0
 #
 # and 0 for the others. The last is Hashin's with the common simplification of a transverse shear strength Yc / 2. All
-# four are infinite when a strength is 0.
+# four are infinite when a strength is 0, whatever the stress is; else both fiber modes are NaNs for a sigma1 that is
+# one, and both matrix modes for such a sigma2. An infinite strength takes its term out, and alpha = 0 the shear's.
 fn dravya_hashin_failure_with_alpha(s: *DravyaPlyStress, l: *DravyaLamina, alpha: f64, out: *DravyaHashinResult): i64 {
     var none: f64 = 0.0;
     if (_dravya_no_strength(l) == 1) { none = _drx_from_bits(_DRX_INF_BITS); }
@@ -624,30 +674,46 @@ fn dravya_hashin_failure_with_alpha(s: *DravyaPlyStress, l: *DravyaLamina, alpha
     out.matrix_tension = none;
     out.matrix_compression = none;
     if (none != 0.0) { return 0; }
+    if (s.sigma1 != s.sigma1) {
+        out.fiber_tension = _drx_from_bits(_DRX_NAN_BITS);
+        out.fiber_compression = out.fiber_tension;
+    }
+    if (s.sigma2 != s.sigma2) {
+        out.matrix_tension = _drx_from_bits(_DRX_NAN_BITS);
+        out.matrix_compression = out.matrix_tension;
+    }
     if (s.sigma1 > 0.0) { out.fiber_tension = _dravya_quadratic(s.sigma1, l.xt, s.tau12, l.s12, alpha); }
-    if (s.sigma1 < 0.0) { out.fiber_compression = _dravya_quadratic(s.sigma1, l.xc, 0.0, l.s12, 0.0); }
+    if (s.sigma1 < 0.0) { out.fiber_compression = _dravya_quadratic(s.sigma1, l.xc, 0.0, 1.0, 0.0); }
     if (s.sigma2 >= 0.0) { out.matrix_tension = _dravya_quadratic(s.sigma2, l.yt, s.tau12, l.s12, 1.0); }
     if (s.sigma2 < 0.0) { out.matrix_compression = _dravya_quadratic(s.sigma2, l.yc, s.tau12, l.s12, 1.0); }
     return 0;
 }
 
-# The largest index of all four modes, of the fiber modes, and of the matrix modes: a NaN when one is.
+# The larger index of the two fiber modes: a NaN when one is.
 #must_use
 fn dravya_hashin_fiber_index(h: *DravyaHashinResult): f64 {
     return _dravya_nan_max(h.fiber_tension, h.fiber_compression);
 }
+
+# The larger index of the two matrix modes: a NaN when one is.
 #must_use
 fn dravya_hashin_matrix_index(h: *DravyaHashinResult): f64 {
     return _dravya_nan_max(h.matrix_tension, h.matrix_compression);
 }
+
+# The largest index of all four modes: a NaN when one is.
 #must_use
 fn dravya_hashin_max_index(h: *DravyaHashinResult): f64 {
     return _dravya_nan_max(dravya_hashin_fiber_index(h), dravya_hashin_matrix_index(h));
 }
 
-# Whether any mode has failed.
+# Whether any mode has failed for certain. A mode that is a NaN has not, and does not hide another that has;
+# dravya_hashin_max_index shows it.
 #must_use
-fn dravya_hashin_is_failed(h: *DravyaHashinResult): i64 { return dravya_hashin_max_index(h) >= 1.0; }
+fn dravya_hashin_is_failed(h: *DravyaHashinResult): i64 {
+    return h.fiber_tension >= 1.0 || h.fiber_compression >= 1.0 || h.matrix_tension >= 1.0
+    || h.matrix_compression >= 1.0;
+}
 
 # Stress in a loaded laminate ------------------------------------------------------------------------------------------
 
@@ -655,12 +721,74 @@ fn dravya_hashin_is_failed(h: *DravyaHashinResult): i64 { return dravya_hashin_m
 fn _dravya_less(w, a, b): *DrX { return _drx_settle(w, _drx_sub(w, a, b), b); }
 fn _dravya_plus(w, a, b): *DrX { return _drx_settle(w, _drx_add(w, a, b), b); }
 
+# Whether some strain of the laminate meets no resistance, so that its stiffness is singular: decided exactly, from the
+# plies' constants and angles, where a computed determinant would leave a small number to interpret.
+#
+# A strain has three components, here (ex + ey) / 2, (ex - ey) / 2 and gxy / 2. A ply at the angle t resists one
+# combination of them along its fibers, (1, cos 2t, sin 2t), one across them, (1, -cos 2t, -sin 2t), and one in shear,
+# (0, -sin 2t, cos 2t), the same at every height. The first two kinds are points of one circle. No two of those fall
+# together unless kind and angle are the same, for no rational number but 0 is a multiple of pi / 4; and any three are
+# independent. Shears alone hold two components at most. One point and two shears hold all three, and so do two points
+# and a shear, unless it is along their chord: for two of one kind, and a shear midway between their angles.
+#
+# 0 for a ply with a number that is not finite, whatever its thickness: its laminate has no stiffness to speak of.
+# Thicknesses are taken to be 0 or more, and a ply without one resists nothing.
+#must_use
+fn _dravya_laminate_loose(w, plies, n): i64 {
+    var mark = _drx_mark(w);
+    var held = 0;
+    var kinds: i64[3];
+    var angles: f64[3];
+    var shears = 0;
+    var turn: f64 = 0.0;
+    var k = 0;
+    while (k < n) {
+        var p: *DravyaPly = _dravya_ply(plies, k);
+        k = k + 1;
+        var at: f64 = p.angle;
+        var t: f64 = p.thickness;
+        if (f64_is_finite(load64(&at)) == 0 || f64_is_finite(load64(&t)) == 0) { return 0; }
+        var q: i64[5];
+        _dravya_lamina_q_quiet(w, _dravya_ply_lamina(p, 0), &q);
+        var kind = 0;
+        while (kind < 4) {
+            var cls = load64(q[kind]);             # which a DrX starts with
+            if (cls > _DRX_FINITE) { return 0; }
+            if (t == 0.0) { cls = _DRX_ZERO; }
+            if (cls == _DRX_FINITE && (kind == 0 || kind == 2)) {
+                var i = 0;
+                while (i < held && (kinds[i] != kind || angles[i] != at)) { i = i + 1; }
+                if (i == held) {
+                    if (held == 2) { return 0; }
+                    kinds[held] = kind;
+                    angles[held] = at;
+                    held = held + 1;
+                }
+            }
+            if (cls == _DRX_FINITE && kind == 3) {
+                if (shears == 0) {
+                    turn = at;
+                    shears = 1;
+                } elif (at != turn) { shears = 2; }
+            }
+            kind = kind + 1;
+        }
+        store64(w, mark);
+    }
+    if (held > 0 && shears == 2) { return 0; }
+    if (held < 2 || shears == 0) { return 1; }
+    if (kinds[0] != kinds[1]) { return 0; }
+    var both = _drx_add(w, _drx_f(w, angles[0]), _drx_f(w, angles[1]));
+    return _drx_cmp(w, both, _drx_scale(w, _drx_f(w, turn), 1)) == 0;
+}
+
 # Solves [A B; B D] x = (N, M) for the strain and curvature of the middle plane, six cells at `x`, by elimination to 384
-# bits. `load` is six f64s. Returns 0 when the matrix is singular.
+# bits. `load` is six f64s. Returns 0 when the matrix is singular; six NaNs when it is not finite.
 #must_use
 fn _dravya_laminate_solve(w, plies, n, load: *f64, x): i64 {
     var abd: i64[216];
     _dravya_abd(w, plies, n, &abd);
+    if (_dravya_laminate_loose(w, plies, n) == 1) { return 0; }
     var m: i64[504];                               # six rows of seven cells, the load last
     var row: i64[6];
     var mark = _drx_mark(w);
@@ -685,7 +813,14 @@ fn _dravya_laminate_solve(w, plies, n, load: *f64, x): i64 {
         i = col;
         while (i < 6) {
             var e: *DrX = _drx_at(row[i] + at);
-            if (e.cls > _DRX_FINITE) { return 0; }
+            if (e.cls > _DRX_FINITE) {
+                j = 0;
+                while (j < 6) {
+                    _drx_put(w, x + 8 * _DRX_CELL * j, _drx_special(w, _DRX_NAN, 0));
+                    j = j + 1;
+                }
+                return 1;
+            }
             if (e.cls == _DRX_FINITE && (best < 0 || _drx_mag(e) > _drx_mag(_drx_at(row[best] + at)))) { best = i; }
             i = i + 1;
         }
@@ -758,7 +893,11 @@ fn _dravya_ply_stress(w, p: *DravyaPly, x, z, out): i64 {
 # moments (Mx, My, Mxy) in N on the laminate: two DravyaPlyStress records a ply, 48 bytes, at `out`. Bending and
 # extension may be coupled. Every stress is rounded once, from the loads and the plies as given.
 #
-# Returns 1, or 0 with `out` as it was when the laminate's stiffness is singular, as without plies.
+# In a ply at 90 degrees a stress that would be 0 by symmetry comes out tiny instead: pi / 2 is not a binary64 number,
+# and the result is the exact one for the angle given.
+#
+# Returns 1, or 0 with `out` as it was when the laminate's stiffness is singular, as without plies. When it is not
+# finite, for a NaN in a ply, the stresses are NaNs.
 #must_use
 fn dravya_laminate_ply_stresses(plies: *DravyaPly, n, forces: *f64, moments: *f64, out: *DravyaPlyStress): i64 {
     var w: i64[_DRX_SPACE_BIG];
@@ -791,20 +930,29 @@ fn dravya_laminate_ply_stresses(plies: *DravyaPly, n, forces: *f64, moments: *f6
 
 # Progressive failure --------------------------------------------------------------------------------------------------
 
-# What is left of a failed ply's moduli: E1, E2 and G12 are multiplied by `fiber` when its fibers fail, and E2 and G12
-# by `matrix` when its matrix does.
-struct DravyaDegradationFactors { fiber: f64; matrix: f64; }
+# What is left of a failed ply's moduli, by the mode it failed in: E1 is multiplied by the fiber's factor, and E2 and
+# G12 by the matrix's. The compliance -nu12 / E1 stays as it was, so nu12 is multiplied like E1 (Tan & Perez 1993, Eq.
+# 5).
+struct DravyaDegradationFactors {
+    fiber_tension: f64; fiber_compression: f64; matrix_tension: f64; matrix_compression: f64;
+}
 
-# 0.07 and 0.14, Rust's `DegradationFactors::default()`.
+# Tan's factors: 0.07 and 0.14 for fibers in tension and in compression, 0.2 and 0.4 for the matrix (Tan, J. Compos.
+# Mater. 25, 1991; Tan & Perez, J. Reinf. Plast. Compos. 12, 1993, pp. 1051-1052). They are fits to laminates of
+# AS4/3502 carbon/epoxy with a hole.
 fn dravya_degradation_factors_default(d: *DravyaDegradationFactors): i64 {
-    d.fiber = 0.07;
-    d.matrix = 0.14;
+    d.fiber_tension = 0.07;
+    d.fiber_compression = 0.14;
+    d.matrix_tension = 0.2;
+    d.matrix_compression = 0.4;
     return DRAVYA_ERR_NONE;
 }
 
 # The outcome of a progressive failure analysis: the plies with what is left of them; for each a byte that is 1 when its
 # fibers, or its matrix, failed; the passes made; whether the last pass found nothing new; and whether the laminate no
 # longer carries the load: the fibers of every ply failed, or its stiffness became singular. Its memory is its own.
+#
+# Only with `converged` and without `collapsed` does the laminate hold.
 struct DravyaProgressiveFailureResult {
     plies: DravyaBuf; fiber_failed: DravyaBuf; matrix_failed: DravyaBuf; iterations; converged; collapsed;
 }
@@ -817,10 +965,11 @@ fn dravya_progressive_failure_result_drop(r: *DravyaProgressiveFailureResult): i
     return dravya_buf_drop(p + offsetof(DravyaProgressiveFailureResult, matrix_failed));
 }
 
-# Which of Hashin's modes, 1 for the fibers and 2 for the matrix, have failed at the stress of three cells at `s`: those
-# whose index, exact, is 1 or more.
+# Which of Hashin's modes have failed at the stress of three cells at `s`, those whose index, exact, is 1 or more: 1 for
+# fibers in tension, 2 in compression, 4 for the matrix in tension, 8 in compression; and 16 for one that cannot be
+# told, its index being a NaN.
 fn _dravya_hashin_modes(w, l: *DravyaLamina, s): i64 {
-    if (_dravya_no_strength(l) == 1) { return 3; }
+    if (_dravya_no_strength(l) == 1) { return 15; }
     var mark = _drx_mark(w);
     var s1: *DrX = _drx_at(s);
     var s2: *DrX = _drx_at(s + 8 * _DRX_CELL);
@@ -828,23 +977,36 @@ fn _dravya_hashin_modes(w, l: *DravyaLamina, s): i64 {
     var shear = _drx_sqr(w, _drx_div(w, s + 16 * _DRX_CELL, _drx_f(w, l.s12)));
     var x: f64 = l.xt;
     if (s1.neg == 1) { x = l.xc; }
-    var f = _drx_sqr(w, _drx_div(w, s1, _drx_f(w, x)));
-    if (s1.neg == 0 && s1.cls != _DRX_ZERO) { f = _drx_add(w, f, shear); }
+    var f = s1;                                    # 0 for no stress, whatever the strength is
+    if (s1.cls != _DRX_ZERO) { f = _drx_sqr(w, _drx_div(w, s1, _drx_f(w, x))); }
+    if (s1.cls != _DRX_ZERO && s1.neg == 0) { f = _drx_add(w, f, shear); }
     var y: f64 = l.yt;
     if (s2.neg == 1) { y = l.yc; }
     var m = _drx_add(w, _drx_sqr(w, _drx_div(w, s2, _drx_f(w, y))), shear);
     var modes = 0;
     var c = _drx_cmp(w, f, one);
-    if (c == 0 || c == 1) { modes = 1; }
+    if (c == 0 || c == 1) { modes = 1 << s1.neg; }
+    if (c == 2) { modes = 16; }
     c = _drx_cmp(w, m, one);
-    if (c == 0 || c == 1) { modes = modes | 2; }
+    if (c == 0 || c == 1) { modes = modes | (4 << s2.neg); }
+    if (c == 2) { modes = modes | 16; }
     store64(w, mark);
     return modes;
 }
 
-# One pass on the `n` plies at `plies` and their flags, bytes: returns 0 when nothing new failed, 1 when something did,
-# and 2 when the stiffness is singular.
-fn _dravya_failure_pass(plies, n, load: *f64, d: *DravyaDegradationFactors, fibers, matrices): i64 {
+# The factor for `modes`, 1 for tension and 2 for compression: the smaller where a ply has failed in both, a NaN when
+# one of the two is, and 1 in neither.
+fn _dravya_left_of(modes, tension: f64, compression: f64): f64 {
+    if (modes == 0) { return 1.0; }
+    if (modes == 1 || (modes == 3 && (tension < compression || tension != tension))) { return tension; }
+    return compression;
+}
+
+# One pass on the `n` plies at `plies`, which were those at `given`, and on the modes in which each has failed so far, a
+# byte a ply for the fibers and one for the matrix, 1 for tension and 2 for compression. Returns 0 when nothing new
+# failed, 1 when something did, 2 when the stiffness is singular, and 3 when nothing new failed for certain, but a
+# stress or a strength is not a number.
+fn _dravya_failure_pass(given, plies, n, load: *f64, d: *DravyaDegradationFactors, fibers, matrices): i64 {
     var w: i64[_DRX_SPACE_BIG];
     _drx_open(&w, _DRX_SPACE_BIG);
     var x: i64[72];
@@ -853,39 +1015,51 @@ fn _dravya_failure_pass(plies, n, load: *f64, d: *DravyaDegradationFactors, fibe
     var mark = _drx_mark(&w);
     var z = _dravya_laminate_bottom(&w, plies, n);
     var found = 0;
+    var unknown = 0;
     var k = 0;
     while (k < n) {
         var p: *DravyaPly = _dravya_ply(plies, k);
         var l: *DravyaLamina = _dravya_ply_lamina(plies, k);
+        var whole: *DravyaLamina = _dravya_ply_lamina(given, k);
         _dravya_ply_stress(&w, p, &x, z, &s);
         var modes = _dravya_hashin_modes(&w, l, &s);
         z = _drx_keep(&w, mark, _drx_add(&w, z, _drx_f(&w, p.thickness)));
         _dravya_ply_stress(&w, p, &x, z, &s);
         modes = modes | _dravya_hashin_modes(&w, l, &s);
-        if ((modes & 1) == 1 && load8(fibers + k) == 0) {
-            store8(fibers + k, 1);
+        unknown = unknown | (modes >> 4);
+        var fiber = load8(fibers + k) | (modes & 3);
+        var matrix = load8(matrices + k) | ((modes >> 2) & 3);
+        if (fiber != load8(fibers + k) || matrix != load8(matrices + k)) {
             found = 1;
-            l.e1 = _drx_fmul(l.e1, d.fiber);
-            l.e2 = _drx_fmul(l.e2, d.fiber);
-            l.g12 = _drx_fmul(l.g12, d.fiber);
-        }
-        if ((modes & 2) == 2 && load8(matrices + k) == 0) {
-            store8(matrices + k, 1);
-            found = 1;
-            l.e2 = _drx_fmul(l.e2, d.matrix);
-            l.g12 = _drx_fmul(l.g12, d.matrix);
+            store8(fibers + k, fiber);
+            store8(matrices + k, matrix);
+            var a: f64 = _dravya_left_of(fiber, d.fiber_tension, d.fiber_compression);
+            l.e1 = _drx_fmul(whole.e1, a);
+            l.nu12 = _drx_fmul(whole.nu12, a);
+            a = _dravya_left_of(matrix, d.matrix_tension, d.matrix_compression);
+            l.e2 = _drx_fmul(whole.e2, a);
+            l.g12 = _drx_fmul(whole.g12, a);
         }
         k = k + 1;
     }
+    if (found == 0 && unknown == 1) { return 3; }
     return found;
 }
 
 # Progressive (ply-discount) failure of a laminate under forces (Nx, Ny, Nxy) in N/m, with Hashin's criterion, into `r`,
 # which is to be dropped. Each pass finds the stress at both faces of every ply, bending and extension coupled, and
-# weakens the plies where a mode newly reaches 1, by `d`; each mode weakens a ply once. It ends when a pass finds
-# nothing new, when the stiffness is singular, or after `max_iterations` passes.
+# weakens the plies where a mode newly reaches 1, by `d`. What is left of a modulus is the given one times its factor,
+# rounded once; a ply that has failed in tension and in compression takes the smaller of the two factors, which is this
+# library's choice. It ends when a pass finds nothing new, when the stiffness is singular, or after `max_iterations`
+# passes. A pass that finds nothing new for certain, but cannot tell of some mode, for a stress that is not a number or
+# a strength that it is held against, ends it without convergence; the laminate has collapsed then only if the fibers
+# of every ply have failed for certain.
 #
-# DRAVYA_ERR_OUT_OF_MEMORY leaves `r` as it was.
+# The shear counts for fibers in tension, alpha = 1: see dravya_hashin_failure on what that means for plies at 90
+# degrees in nearly pure shear.
+#
+# The plies are taken as they are: dravya_lamina_validate finds one with a constant that no material has. Such a ply may
+# carry nothing, and never fail. DRAVYA_ERR_OUT_OF_MEMORY leaves `r` as it was.
 #must_use
 fn dravya_progressive_failure(plies: *DravyaPly, n, forces: *f64, d: *DravyaDegradationFactors, max_iterations,
   r: *DravyaProgressiveFailureResult): i64 {
@@ -916,11 +1090,16 @@ fn dravya_progressive_failure(plies: *DravyaPly, n, forces: *f64, d: *DravyaDegr
     var state = 1;
     while (pass < max_iterations && state == 1) {
         pass = pass + 1;
-        state = _dravya_failure_pass(made.ptr, n, &load, d, fibers.ptr, matrices.ptr);
+        state = _dravya_failure_pass(plies, made.ptr, n, &load, d, fibers.ptr, matrices.ptr);
     }
     var broken = 0;
     var k = 0;
-    while (k < n) { broken = broken + load8(fibers.ptr + k); k = k + 1; }
+    while (k < n) {
+        store8(fibers.ptr + k, load8(fibers.ptr + k) != 0);
+        store8(matrices.ptr + k, load8(matrices.ptr + k) != 0);
+        broken = broken + load8(fibers.ptr + k);
+        k = k + 1;
+    }
     r.iterations = pass;
     r.converged = state == 0;
     r.collapsed = state == 2 || (n > 0 && broken == n);
@@ -935,6 +1114,7 @@ fn dravya_progressive_failure(plies: *DravyaPly, n, forces: *f64, d: *DravyaDegr
 # `_eq` is 1 when every number is equal, so a record with a NaN equals nothing. `_to_json` and `_from_json` are
 # src/json.cyr's.
 
+# 1 when every number of the two is equal. A lamina with a NaN equals nothing, itself included.
 #must_use
 fn dravya_lamina_eq(a: *DravyaLamina, b: *DravyaLamina): i64 { return _dravya_cells_eq(a, b, 9); }
 
@@ -943,16 +1123,19 @@ fn _dravya_lamina_shape(): cstring {
     return "e1\0e2\0g12\0nu12\0xt\0xc\0yt\0yc\0s12\0";
 }
 
+# Appends the lamina as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_lamina_to_json(s: *DravyaLamina, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_lamina_shape());
 }
 
+# Reads the `n` bytes at `p` as a lamina: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_lamina_from_json(s: *DravyaLamina, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_lamina_shape(), 0, p, n, err);
 }
 
+# 1 when every number of the two is equal. A ply stress with a NaN equals nothing, itself included.
 #must_use
 fn dravya_ply_stress_eq(a: *DravyaPlyStress, b: *DravyaPlyStress): i64 { return _dravya_cells_eq(a, b, 3); }
 
@@ -961,16 +1144,19 @@ fn _dravya_ply_stress_shape(): cstring {
     return "sigma1\0sigma2\0tau12\0";
 }
 
+# Appends the ply stress as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_ply_stress_to_json(s: *DravyaPlyStress, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_ply_stress_shape());
 }
 
+# Reads the `n` bytes at `p` as a ply stress: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_ply_stress_from_json(s: *DravyaPlyStress, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_ply_stress_shape(), 0, p, n, err);
 }
 
+# 1 when every number of the two is equal. A set of strain allowables with a NaN equals nothing, itself included.
 #must_use
 fn dravya_strain_allowables_eq(a: *DravyaStrainAllowables, b: *DravyaStrainAllowables): i64 {
     return _dravya_cells_eq(a, b, 5);
@@ -981,11 +1167,15 @@ fn _dravya_strain_allowables_shape(): cstring {
     return "eps1t\0eps1c\0eps2t\0eps2c\0gamma12_max\0";
 }
 
+# Appends the set of strain allowables as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it
+# was.
 #must_use
 fn dravya_strain_allowables_to_json(s: *DravyaStrainAllowables, out: *DravyaBuf): i64 {
     return _dravya_json_put_record(out, s, _dravya_strain_allowables_shape());
 }
 
+# Reads the `n` bytes at `p` as a set of strain allowables: DRAVYA_ERR_NONE, or a code with the output as it was. `err`
+# may be 0.
 #must_use
 fn dravya_strain_allowables_from_json(s: *DravyaStrainAllowables, p, n, err: *DravyaError): i64 {
     return _dravya_json_read_record(s, _dravya_strain_allowables_shape(), 0, p, n, err);
@@ -1006,6 +1196,7 @@ fn dravya_ply_to_json(s: *DravyaPly, out: *DravyaBuf): i64 {
     return _dravya_json_wrote(out, before, e);
 }
 
+# Reads the `n` bytes at `p` as a ply: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_ply_from_json(s: *DravyaPly, p, n, err: *DravyaError): i64 {
     var read: f64[11];

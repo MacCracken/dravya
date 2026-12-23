@@ -1,0 +1,613 @@
+# edges.tcyr — the edge of what each function takes: a NaN, an infinity, a limit met exactly, the last field of a
+# record. In an audit of 2.0.0 a fault was planted at each of these places, and no suite saw it.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+include "tests/say.cyr"
+
+var inf: f64 = 0x7FF0000000000000;
+var nan: f64 = 0x7FF8000000000000;
+var TEMPS: f64[3];
+var MATS: i64[27];
+var PEAKS: f64[9];
+var PLIES: i64[44];
+var FORCES: f64[3];
+
+fn row(ok, what: cstring): i64 { return assert_eq(ok, 1, what); }
+
+fn solids(): i64 {
+    test_group("solids");
+    var a: DravyaStrain;
+    var b: DravyaStrain;
+    var c: DravyaStrain;
+    var s: DravyaStress;
+    dravya_strain_new(&a, 5.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+    dravya_strain_new(&b, 3.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+    dravya_strain_sub(&a, &b, &c);
+    same(c.xx, 2.0, "5 - 3");
+    dravya_strain_add(&a, &b, &c);
+    same(c.xx, 8.0, "5 + 3");
+    dravya_strain_scale(&a, 2.0, &c);
+    same(c.xx, 10.0, "5 times 2");
+    same(dravya_true_strain(1.0, 0.0), 0.0, "a length of 0 has no true strain");
+    var out: f64[1];
+    out[0] = 5.0;
+    row(dravya_try_true_strain(1.0, 0.0, &out, 0) == DRAVYA_ERR_INVALID_PARAMETER, "and the checked form refuses it");
+    dravya_stress_uniaxial(&s, nan);
+    row(dravya_von_mises_check(&s, 1.0) == 0, "von Mises of a NaN does not yield");
+    row(dravya_tresca_check(&s, 1.0) == 0, "nor does Tresca");
+    row(dravya_drucker_prager_check(&s, 0.1, 1.0) == 0, "nor does Drucker-Prager");
+    dravya_stress_uniaxial(&s, 1.0);
+    row(dravya_tresca_check(&s, inf) == 0, "nothing reaches an infinite strength");
+    dravya_stress_uniaxial(&s, inf);
+    same(dravya_safety_factor(&s, -1.0), 0.0, "a strength below 0 over an infinite stress is an exact 0, +0");
+    same(dravya_safety_factor_tresca(&s, -1.0), nan, "Tresca's is a NaN, as its comment says");
+    dravya_stress_uniaxial(&s, -inf);
+    row(dravya_drucker_prager_check(&s, 0.7, 1.0) == 0, "an infinity less an infinity yields for nobody");
+    row(dravya_drucker_prager_check(&s, -0.7, 1.0) == 1, "and one more an infinity does");
+    same(dravya_poisson_from_youngs_shear(3.0, inf), -1.0, "E over an infinite 2 G, less 1");
+    same(dravya_poisson_from_youngs_shear(3.0, -inf), -1.0, "and over one below 0");
+    dravya_stress_pure_shear(&s, 40.0);
+    row(s.xy == 40.0 && s.yz == 0.0, "a pure shear is xy");
+    dravya_stress_hydrostatic_state(&s, 7.0);
+    same(s.zz, 7.0, "a hydrostatic state is zz too");
+    row(dravya_try_bulk_modulus(3.0, 0.75, &out, 0) == DRAVYA_ERR_NONE, "it is made");
+    same(out[0], -2.0, "a nu past 1/2 gives a bulk modulus below 0");
+    row(dravya_try_shear_modulus(3.0, -2.0, &out, 0) == DRAVYA_ERR_NONE, "it is made");
+    same(out[0], -1.5, "a nu past -1 gives a shear modulus below 0");
+    return 0;
+}
+
+fn names(): i64 {
+    test_group("names");
+    var makers: i64[13];
+    var want: i64[13];
+    makers[0] = &dravya_material_steel; want[0] = "Steel";
+    makers[1] = &dravya_material_aluminum; want[1] = "Aluminum 6061-T6";
+    makers[2] = &dravya_material_copper; want[2] = "Copper";
+    makers[3] = &dravya_material_titanium; want[3] = "Titanium Ti-6Al-4V";
+    makers[4] = &dravya_material_glass; want[4] = "Glass";
+    makers[5] = &dravya_material_rubber; want[5] = "Rubber";
+    makers[6] = &dravya_material_concrete; want[6] = "Concrete";
+    makers[7] = &dravya_material_wood_oak; want[7] = "Oak";
+    makers[8] = &dravya_material_carbon_fiber; want[8] = "Carbon Fiber";
+    makers[9] = &dravya_material_stainless_steel_304; want[9] = "Stainless Steel 304";
+    makers[10] = &dravya_material_cast_iron; want[10] = "Gray Cast Iron";
+    makers[11] = &dravya_material_brass; want[11] = "Brass C36000";
+    makers[12] = &dravya_material_hdpe; want[12] = "HDPE";
+    var m: DravyaMaterial;
+    var k = 0;
+    while (k < 13) {
+        fncall1(makers[k], &m);
+        var id = "a preset's name";
+        if (k == 3) { id = "titanium's name"; }
+        if (k == 4) { id = "glass's name"; }
+        row(streq(m.name, want[k]), id);
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn materials(): i64 {
+    test_group("materials");
+    var m: DravyaMaterial;
+    var c: DravyaMaterial;
+    dravya_material_steel(&m);
+    m.youngs_modulus = 3.0;
+    m.poisson_ratio = 0.0;
+    same(dravya_material_shear_modulus(&m), 1.5, "G = 3 / 2 for nu = 0");
+    same(dravya_material_bulk_modulus(&m), 1.0, "K = 3 / 3");
+    same(dravya_material_lame_lambda(&m), 0.0, "lambda = 0");
+    row(dravya_material_new(&c, "Y", 1.0, 0.5, 2.0, 4.0, 5.0, 0.0, 0) == DRAVYA_ERR_INVALID_PARAMETER,
+      "a material of nu = 1/2 is refused");
+    # three points, given out of order, two of them at the same temperature
+    TEMPS[0] = 200.0;
+    TEMPS[1] = 0.0;
+    TEMPS[2] = 100.0;
+    dravya_material_steel(&MATS);
+    dravya_material_steel(&MATS + 72);
+    dravya_material_steel(&MATS + 144);
+    var a: *DravyaMaterial = &MATS;
+    var b: *DravyaMaterial = &MATS + 72;
+    var d: *DravyaMaterial = &MATS + 144;
+    a.youngs_modulus = 4.0;
+    a.density = 40.0;
+    b.youngs_modulus = 1.0;
+    b.density = 10.0;
+    d.youngs_modulus = 2.0;
+    d.density = 20.0;
+    var t: DravyaTempMaterial;
+    row(dravya_temp_material_new(&t, "T", &TEMPS, &MATS, 3, 0) == DRAVYA_ERR_NONE, "it is made");
+    c.name_owned = 7;
+    dravya_temp_material_at(&t, 150.0, &c);
+    same(c.youngs_modulus, 3.0, "between the second and the third point");
+    same(c.density, 30.0, "every property, not only the first");
+    row(c.name_owned == 0, "the name stays the table's");
+    dravya_temp_material_drop(&t);
+    TEMPS[2] = 0.0;
+    row(dravya_temp_material_new(&t, "T", &TEMPS, &MATS, 3, 0) == DRAVYA_ERR_NONE, "it is made");
+    dravya_temp_material_at(&t, 0.0, &c);
+    same(c.youngs_modulus, 1.0, "of two at one temperature the first given is taken");
+    dravya_temp_material_drop(&t);
+    return 0;
+}
+
+fn laws(): i64 {
+    test_group("laws");
+    var m: DravyaMaterial;
+    var out: f64[2];
+    out[0] = 5.0;
+    dravya_material_steel(&m);
+    m.youngs_modulus = 1.0;
+    m.yield_strength = 2.0;
+    m.ultimate_tensile_strength = 4.0;
+    var x, flows = dravya_elastic_perfectly_plastic_material(&m, 10.0);
+    same(x, 2.0, "flows at the yield strength, not at the tensile one");
+    x, flows = dravya_elastic_perfectly_plastic(1.0, 2.0, 2.0);
+    row(flows == 0, "exactly at yield it has not flowed");
+    var p1, q1, f1 = dravya_bilinear_hardening(1.0, 2.0, 0.5, 2.0);
+    row(f1 == 0, "nor has the bilinear one");
+    row(dravya_ramberg_osgood_stress(1.0, 1.0, 0.5, 0.01, &out, 0) == DRAVYA_ERR_INVALID_PARAMETER,
+      "an exponent below 1 is refused");
+    row(dravya_ramberg_osgood_stress(1.0, 1.0, 5.0, inf, &out, 0) == DRAVYA_ERR_INVALID_PARAMETER,
+      "an infinite strain is refused");
+    var jc: DravyaJohnsonCook;
+    dravya_johnson_cook_copper(&jc);
+    same(dravya_johnson_cook_flow_stress(&jc, 0.1, 1.0, nan), nan, "a temperature that is a NaN");
+    same(dravya_johnson_cook_flow_stress(&jc, -0.1, 1.0, 293.0), 90000000.0, "a plastic strain below 0 counts as 0");
+    jc.m_thermal = inf;                             # T* is 1 - 2^-425, and its power 0
+    jc.t_room = _drx_from_bits(0xDAF2490415A9D1D4);       # -1.27e130
+    same(dravya_johnson_cook_flow_stress(&jc, 0.0, 1.0, 649.1734947491746), 90000000.0,
+      "an infinite exponent next to melting");
+    same(dravya_ramberg_osgood_strain(inf, 3.0, inf, -1.0), 0.0, "no strain at all has no sign");
+    var rubber: DravyaNeoHookean;
+    dravya_neo_hookean_from_moduli(&rubber, 2.0, inf);
+    same(dravya_neo_hookean_uniaxial_stress(&rubber, inf), inf, "an infinite stretch");
+    same(dravya_neo_hookean_uniaxial_tangent(&rubber, inf), inf, "and its slope");
+    same(dravya_neo_hookean_uniaxial_stress(&rubber, -inf), 0.0, "one below 0 is none");
+    var s: DravyaIsotropicHardening;
+    var t: DravyaIsotropicHardening;
+    dravya_isotropic_hardening_new(&s, 1.0, -1.0);
+    same(dravya_isotropic_hardening_apply_uniaxial(&s, 1.0, 3.0, &t), 3.0, "E + H = 0: the trial stress");
+    memcpy(&t, &s, 32);
+    t.plastic_strain = 1.0;
+    row(dravya_isotropic_hardening_eq(&s, &t) == 0, "two states that differ in the last field");
+    var kin1: DravyaKinematicHardening;
+    var kin2: DravyaKinematicHardening;
+    memcpy(&kin1, &s, 32);
+    memcpy(&kin2, &t, 32);
+    row(dravya_kinematic_hardening_eq(&kin1, &kin2) == 0, "the same for the kinematic one");
+    # a solid whose pairs are sound and that gives energy out as a whole: 1 - 3 nu^2 - 2 nu^3 < 0 at nu = 0.6
+    var o: DravyaOrthotropic3D;
+    var c: f64[36];
+    dravya_orthotropic_from_isotropic(&o, 1.0, 0.25);
+    o.nu12 = 0.6;
+    o.nu23 = 0.6;
+    o.nu13 = 0.6;
+    dravya_orthotropic_stiffness_matrix(&o, &c);
+    same(c[0], 0.0, "every pair sound, and the whole not");
+    dravya_orthotropic_from_isotropic(&o, 1.0, 0.25);
+    o.g13 = -1.0;
+    dravya_orthotropic_stiffness_matrix(&o, &c);
+    same(c[0], 0.0, "a shear modulus below 0");
+    return 0;
+}
+
+struct Some { alloc_fn; realloc_fn; free_fn; reset_fn; state; left; }
+fn some_alloc(s: *Some, n): i64 {
+    if (s.left == 0) { return 0; }
+    s.left = s.left - 1;
+    return fl_alloc(n);
+}
+fn some_free(s, p): i64 { return fl_free(p); }
+fn some_allocator(a: *Some, n): i64 {
+    a.alloc_fn = &some_alloc;
+    a.realloc_fn = &some_alloc;
+    a.free_fn = &some_free;
+    a.reset_fn = &some_free;
+    a.state = a;
+    a.left = n;
+    return 0;
+}
+
+fn fatigue(): i64 {
+    test_group("fatigue");
+    PEAKS[0] = -2.0;
+    PEAKS[1] = 1.0;
+    PEAKS[2] = -3.0;
+    PEAKS[3] = 5.0;
+    PEAKS[4] = -1.0;
+    PEAKS[5] = 3.0;
+    PEAKS[6] = -4.0;
+    PEAKS[7] = 4.0;
+    PEAKS[8] = -2.0;
+    row(dravya_is_fatigue_failure(1.0) == 1, "a damage of exactly 1 is failure");
+    var v: f64[4];
+    v[0] = 1.0;
+    v[1] = nan;
+    same(dravya_miners_rule(&v, 1), nan, "a life that is a NaN");
+    var some: Some;
+    var b: DravyaBuf;
+    some_allocator(&some, 1);
+    dravya_buf_init(&b, &some);
+    row(dravya_rainflow_count(&PEAKS, 9, &b) == DRAVYA_ERR_OUT_OF_MEMORY && b.len == 0,
+      "no memory for the cycles: none is there");
+    dravya_buf_drop(&b);
+    some_allocator(&some, 1);
+    dravya_buf_init(&b, &some);
+    row(dravya_extract_turning_points(&PEAKS, 9, &b) == DRAVYA_ERR_OUT_OF_MEMORY && b.len == 0,
+      "nor a turning point");
+    dravya_buf_drop(&b);
+    dravya_buf_init(&b, 0);
+    v[0] = nan;
+    v[1] = 1.0;
+    v[2] = 2.0;
+    row(dravya_extract_turning_points(&v, 3, &b) == DRAVYA_ERR_NONE, "it runs");
+    row(b.len == 2, "a NaN is passed over");
+    dravya_buf_drop(&b);
+    var out: f64[2];
+    v[0] = 1.0;
+    v[1] = 100.0;
+    v[2] = 3.0;
+    v[3] = 10.0;
+    row(dravya_sn_interpolate(&v, 2, nan, &out) == 0, "no life at an amplitude that is a NaN");
+    row(dravya_neuber_ramberg_osgood(1.0, 1.0, 1.0, 1.0, -1.0, &out, &out + 8, 0) == DRAVYA_ERR_INVALID_PARAMETER,
+      "an exponent below 0 is refused");
+    same(dravya_endurance_limit_estimate(1350000000.0), 675000000.0, "half the strength up to 1400 MPa");
+    same(dravya_goodman_correction(1.0, 1.0, nan), nan, "a strength that is a NaN");
+    same(dravya_basquin_cycles(inf, -1000000000.0, -0.5), 0.0, "an infinite amplitude, the coefficient below 0");
+    same(dravya_marin_surface_factor(1.0, 2.0, -inf), inf, "the square of -infinity");
+    same(dravya_marin_surface_factor(1.0, 3.0, -inf), -inf, "its cube");
+    same(dravya_marin_surface_factor(1.0, -3.0, -inf), 0.0, "and one over it");
+    same(dravya_marin_size_factor(0.00762), 1.0, "exactly 7.62 mm has no size effect");
+    row(dravya_marin_size_factor(0.051) < 0.8143, "51 mm is on the first fit");
+    return 0;
+}
+
+fn cracks(): i64 {
+    test_group("cracks");
+    row(dravya_fracture_check(1.0, 1.0) == 1, "K at exactly the toughness breaks");
+    same(dravya_kii_edge_crack(3.0, 0.01), dravya_ki_edge_crack(3.0, 0.01),
+      "K_II of an edge crack has the edge factor");
+    same(dravya_kii_center_crack(3.0, 0.01), dravya_ki_center_crack_infinite(3.0, 0.01),
+      "K_II of a centre crack has none");
+    same(dravya_kiii_through_crack(3.0, 0.01), dravya_ki_center_crack_infinite(3.0, 0.01), "nor has K_III");
+    same(dravya_ki_crack_at_hole(1.0, 1.0, -0.5), 0.0, "a hole of negative radius");
+    same(dravya_ki_center_crack_finite(1.0, 1.0, 2.0), inf, "a crack as long as the plate is wide");
+    same(dravya_paris_law_life(-1.0, 3.0, 1.0, 1.0, 2.0), inf, "a coefficient below 0: no growth");
+    same(dravya_critical_crack_length(0.0, 0.0), inf, "no stress and no toughness: infinite");
+    same(dravya_kic_from_energy_release(1.0, 1.0, 1.0), 0.0, "nu = 1 has no plane strain toughness");
+    same(dravya_kic_from_energy_release(inf, 0.3, 0.0), 0.0, "no release, whatever the modulus is");
+    same(dravya_kic_from_energy_release(1.0, inf, 1.0), nan, "a nu past 1, however far");
+    same(dravya_k_from_j_integral(0.0, inf, 0.3), 0.0, "a J of 0, whatever the modulus is");
+    same(dravya_k_from_j_integral(1.0, 1.0, -inf), nan, "a nu past -1, however far");
+    same(dravya_ki_crack_at_hole(1.0, inf, nan), nan, "a crack without end at a hole that is a NaN");
+    same(dravya_ki_crack_at_hole(1.0, inf, inf), nan, "or at one without end");
+    same(dravya_bone_density_to_yield_strength(nan), nan, "bone of a density that is a NaN");
+    same(dravya_bone_safety_factor(1.0, nan), nan, "and its safety factor");
+    same(dravya_bone_safety_factor(0.0, nan), nan, "also for no stress");
+    var f: f64[2];
+    var r: f64[2];
+    f[0] = 1.0;
+    f[1] = 1.0;
+    r[0] = 1.0;
+    r[1] = inf;
+    same(dravya_mineral_fractions_to_density(&f, &r, 2), 0.0, "a mineral of infinite density");
+    f[1] = -0.5;
+    r[1] = 1.0;
+    same(dravya_mineral_fractions_to_density(&f, &r, 2), 0.0, "a fraction below 0");
+    return 0;
+}
+
+fn laminates(): i64 {
+    test_group("laminates");
+    var l: DravyaLamina;
+    var other: DravyaLamina;
+    var d: DravyaDegradationFactors;
+    dravya_degradation_factors_default(&d);
+    same(d.fiber_compression, 0.14, "Tan's factor for fibers in compression");
+    same(d.matrix_tension, 0.2, "and for the matrix in tension");
+    dravya_lamina_glass_epoxy(&l);
+    same(l.yc, 128000000.0, "glass/epoxy's strength across, in compression");
+    dravya_lamina_carbon_epoxy(&l);
+    var s: DravyaPlyStress;
+    var h: DravyaHashinResult;
+    var g: DravyaHashinResult;
+    s.sigma1 = 1000000.0;
+    s.sigma2 = 0.0;
+    s.tau12 = 40000000.0;
+    dravya_hashin_failure(&s, &l, &h);
+    dravya_hashin_failure_with_alpha(&s, &l, 1.0, &g);
+    same(h.fiber_tension, g.fiber_tension, "the default takes all of the shear: alpha = 1");
+    same(h.matrix_tension, 0.25, "no stress across counts as tension");
+    h.fiber_tension = 0.0;
+    h.fiber_compression = 3.0;
+    h.matrix_tension = 0.0;
+    h.matrix_compression = 2.0;
+    same(dravya_hashin_fiber_index(&h), 3.0, "the greater of the fiber's two");
+    same(dravya_hashin_matrix_index(&h), 2.0, "the greater of the matrix's two");
+    h.fiber_compression = 1.0;
+    h.matrix_compression = 0.0;
+    row(dravya_hashin_is_failed(&h) == 1, "an index of exactly 1 is failure");
+    h.fiber_tension = nan;
+    same(dravya_hashin_max_index(&h), nan, "a NaN beside a number is the greatest");
+    memcpy(&other, &l, 72);
+    other.s12 = 0.0;
+    s.sigma1 = -1.0;
+    dravya_hashin_failure(&s, &other, &h);
+    same(h.fiber_compression, inf, "no shear strength is an infinite index, in compression too");
+    row(dravya_lamina_eq(&l, &other) == 0, "two laminas that differ in the last field");
+    other.s12 = 1.0;
+    other.e1 = 1.0;
+    other.e2 = 1.0;
+    other.nu12 = 1.0;
+    row(dravya_lamina_validate(&other, 0) == DRAVYA_ERR_INVALID_PARAMETER, "nu12^2 = E1 / E2 is refused");
+    var p: DravyaPly;
+    var q: DravyaPly;
+    dravya_ply_new(&p, &l, 0.0, 1.0);
+    dravya_ply_new(&q, &l, 0.0, 2.0);
+    row(dravya_ply_eq(&p, &q) == 0, "two plies that differ in their thickness");
+    var a: f64[5];
+    var b: f64[5];
+    memset(&a, 0, 40);
+    memset(&b, 0, 40);
+    b[2] = 1.0;
+    row(dravya_ply_stress_eq(&a, &b) == 0, "two stresses that differ in the shear");
+    b[2] = 0.0;
+    b[4] = 1.0;
+    row(dravya_strain_allowables_eq(&a, &b) == 0, "two allowables that differ in the shear");
+
+    # One ply at exactly its strength has failed: with nu12 = 0 its stress is the force over the thickness.
+    var r: DravyaProgressiveFailureResult;
+    var r2: DravyaProgressiveFailureResult;
+    l.nu12 = 0.0;
+    dravya_ply_new(&PLIES, &l, 0.0, 1.0);
+    FORCES[0] = l.xt;
+    FORCES[1] = 0.0;
+    FORCES[2] = 0.0;
+    row(dravya_progressive_failure(&PLIES, 1, &FORCES, &d, 1, &r) == DRAVYA_ERR_NONE, "it runs");
+    row(load8(r.fiber_failed.ptr) == 1, "a ply at exactly its strength has failed along");
+    FORCES[0] = 0.0;
+    FORCES[1] = l.yt;
+    row(dravya_progressive_failure(&PLIES, 1, &FORCES, &d, 1, &r2) == DRAVYA_ERR_NONE, "it runs");
+    row(load8(r2.matrix_failed.ptr) == 1, "and across");
+    memcpy(&r2 + offsetof(DravyaProgressiveFailureResult, iterations),
+      &r + offsetof(DravyaProgressiveFailureResult, iterations), 24);
+    memcpy(r2.plies.ptr, r.plies.ptr, 88);
+    memcpy(r2.fiber_failed.ptr, r.fiber_failed.ptr, 1);
+    row(dravya_progressive_failure_result_eq(&r, &r2) == 0, "two outcomes that differ in the matrix");
+    dravya_progressive_failure_result_drop(&r);
+    dravya_progressive_failure_result_drop(&r2);
+    # Two equal plies, one of them far stronger: the first breaks, the second carries on, nothing collapses.
+    l.xt = 1000000000000.0;
+    l.xc = 1000000000000.0;
+    dravya_ply_new(&PLIES + 88, &l, 0.0, 1.0);
+    FORCES[0] = 3100000000.0;
+    FORCES[1] = 0.0;
+    row(dravya_progressive_failure(&PLIES, 2, &FORCES, &d, 9, &r) == DRAVYA_ERR_NONE, "it runs");
+    row(load8(r.fiber_failed.ptr) == 1 && load8(r.fiber_failed.ptr + 1) == 0 && r.collapsed == 0,
+      "one ply of two broken is no collapse");
+    dravya_progressive_failure_result_drop(&r);
+    dravya_ply_new(&PLIES + 176, &l, 0.0, 1.0);
+    dravya_ply_new(&PLIES + 264, &l, 0.0, 1.0);
+    return 0;
+}
+
+fn pictures(): i64 {
+    test_group("pictures");
+    var v: f64[8];
+    var k = 0;
+    while (k < 8) { v[k] = 1.0; k = k + 1; }
+    var a: DravyaFatigueDamageMap;
+    var b: DravyaFatigueDamageMap;
+    row(dravya_damage_map_from_values(&a, &v, 4, 2, 2, 1.0, 1) == DRAVYA_ERR_NONE, "a map");
+    row(dravya_damage_map_from_values(&b, &v, 4, 2, 2, 1.0, 2) == DRAVYA_ERR_NONE, "and one of other cycles");
+    row(dravya_damage_map_eq(&a, &b) == 0, "two maps that differ in the cycles");
+    row(dravya_damage_map_try_from_values(&b, &v, 7, 3, 2, 1.0, 2, 0) == DRAVYA_ERR_INVALID_PARAMETER,
+      "7 values do not fill 3 x 2");
+    v[0] = -0.5;
+    row(dravya_damage_map_try_from_values(&b, &v, 4, 2, 2, 1.0, 2, 0) == DRAVYA_ERR_INVALID_PARAMETER,
+      "a damage below 0 is refused");
+    var f: DravyaStressFieldVisualization;
+    var g: DravyaStressFieldVisualization;
+    row(dravya_stress_field_from_values(&f, &v, 4, 2, 2, 0.0, 0.0, 1.0, "x", "Pa") == DRAVYA_ERR_NONE, "a field");
+    row(dravya_stress_field_from_values(&g, &v, 4, 2, 2, 0.0, 0.0, 1.0, "x", "Pa") == DRAVYA_ERR_NONE, "and another");
+    g.max_value = 9.0;
+    row(dravya_stress_field_eq(&f, &g) == 0, "two fields that differ in the greatest value");
+    var s: DravyaDeformationVisualization;
+    var t: DravyaDeformationVisualization;
+    var x: f64[3];
+    row(dravya_deformation_new(&s, &v, 2, &v, 1, 1.0) == DRAVYA_ERR_NONE, "a shape");
+    row(dravya_deformation_new(&t, &v, 2, &v, 1, 1.0) == DRAVYA_ERR_NONE, "and another");
+    row(dravya_deformation_deformed_position(&s, 1, &x) == 0, "a node without a displacement has no position");
+    var nine: f64 = 9.0;
+    store64(t.magnitudes.ptr, load64(&nine));
+    row(dravya_deformation_eq(&s, &t) == 0, "two shapes that differ in a magnitude");
+    return 0;
+}
+
+# Two records of `n` numbers are equal, and not any more when any one of them differs.
+fn each_counts(eq, n, what: cstring): i64 {
+    var a: f64[16];
+    var b: f64[16];
+    var ok = 1;
+    var k = 0;
+    while (k < 16) { a[k] = 1.0; b[k] = 1.0; k = k + 1; }
+    ok = fncall2(eq, &a, &b) == 1;
+    k = 0;
+    while (k < n) {
+        b[k] = 2.0;
+        ok = ok & (fncall2(eq, &a, &b) == 0);
+        b[k] = 1.0;
+        k = k + 1;
+    }
+    return row(ok, what);
+}
+
+fn equals(): i64 {
+    test_group("equality and checks");
+    each_counts(&dravya_stress_eq, 6, "stresses");
+    each_counts(&dravya_strain_eq, 6, "strains");
+    each_counts(&dravya_combined_hardening_eq, 6, "combined hardening");
+    each_counts(&dravya_johnson_cook_eq, 8, "Johnson-Cook");
+    each_counts(&dravya_neo_hookean_eq, 2, "neo-Hookean");
+    each_counts(&dravya_orthotropic_eq, 9, "orthotropic");
+    var v: f64[8];
+    var k = 0;
+    while (k < 8) { v[k] = 1.0; k = k + 1; }
+    var a: DravyaFractureVisualization;
+    var b: DravyaFractureVisualization;
+    var ok = dravya_fracture_path_new(&a, &v, 2, &v, 1, 1.0, 1.0) == DRAVYA_ERR_NONE;
+    k = 0;
+    while (k < 5) {                                 # equal, then the last of the path, the intensity, K_IC, the length
+        var toughness: f64 = 1.0;
+        var length: f64 = 1.0;
+        if (k == 1) { v[3] = 2.0; }
+        if (k == 3) { toughness = 2.0; }
+        if (k == 4) { length = 2.0; }
+        var from = &v + 32 * (k == 2);
+        if (k == 2) { v[4] = 2.0; }
+        ok = ok & (dravya_fracture_path_new(&b, &v, 2, from, 1, toughness, length) == DRAVYA_ERR_NONE);
+        ok = ok & (dravya_fracture_path_eq(&a, &b) == (k == 0));
+        dravya_fracture_path_drop(&b);
+        v[3] = 1.0;
+        v[4] = 1.0;
+        k = k + 1;
+    }
+    row(ok, "cracks");
+    dravya_fracture_path_drop(&a);
+    var s: DravyaDeformationVisualization;
+    var w: f64[6];
+    k = 0;
+    while (k < 6) { w[k] = 1.0; k = k + 1; }
+    w[5] = inf;
+    row(dravya_deformation_try_new(&s, &w, 2, &v, 2, 1.0, 0) == DRAVYA_ERR_INVALID_PARAMETER, "an infinite position");
+    row(dravya_deformation_try_new(&s, &v, 2, &w, 2, 1.0, 0) == DRAVYA_ERR_INVALID_PARAMETER, "the last displacement");
+    var m: DravyaFatigueDamageMap;
+    row(dravya_damage_map_try_from_values(&m, &w, 6, 3, 2, 1.0, 1, 0) == DRAVYA_ERR_INVALID_PARAMETER,
+      "an infinite damage");
+    w[5] = nan;
+    row(dravya_damage_map_try_from_values(&m, &w, 6, 3, 2, 1.0, 1, 0) == DRAVYA_ERR_INVALID_PARAMETER, "a damage NaN");
+    row(dravya_damage_map_try_from_values(&m, &v, 6, 3, 2, 0.0, 1, 0) == DRAVYA_ERR_INVALID_PARAMETER, "no spacing");
+    row(dravya_damage_map_try_from_values(&m, &v, 6, 3, 2, inf, 1, 0) == DRAVYA_ERR_INVALID_PARAMETER,
+      "an infinite spacing");
+    return 0;
+}
+
+fn texts(): i64 {
+    test_group("texts");
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    row(_dravya_json_put_str(&b, "\x08", 1) == DRAVYA_ERR_NONE, "a character");
+    says(&b, "\"\\b\"", "backspace is \\b");
+    row(_dravya_json_put_str(&b, "\n", 1) == DRAVYA_ERR_NONE, "a character");
+    says(&b, "\"\\n\"", "line feed is \\n");
+    row(_dravya_json_put_str(&b, "\r", 1) == DRAVYA_ERR_NONE, "a character");
+    says(&b, "\"\\r\"", "carriage return is \\r");
+    row(_dravya_json_put_str(&b, "\x1f", 1) == DRAVYA_ERR_NONE, "a character");
+    says(&b, "\"\\u001f\"", "0x1F is \\u001f");
+    var h: DravyaNeoHookean;
+    row(dravya_neo_hookean_from_json(&h, "{\"c1\":1.0,\"d1\":2.0}", -1, 0) == DRAVYA_ERR_DESERIALIZE,
+      "a text of length -1");
+    var e: DravyaError;
+    dravya_error_init(&e);
+    row(streq(dravya_error_name(DRAVYA_ERR_INVALID_STRESS), "InvalidStress"), "InvalidStress");
+    row(streq(dravya_error_name(DRAVYA_ERR_YIELD_EXCEEDED), "YieldExceeded"), "YieldExceeded");
+    e.code = DRAVYA_ERR_INVALID_STRESS;
+    row(dravya_error_display(&e, &b) == DRAVYA_ERR_NONE, "an error in words");
+    says(&b, "invalid stress: ", "a stress");
+    e.code = DRAVYA_ERR_YIELD_EXCEEDED;
+    row(dravya_error_display(&e, &b) == DRAVYA_ERR_NONE, "an error in words");
+    says(&b, "yield exceeded: ", "a yield");
+    e.code = DRAVYA_ERR_OUT_OF_MEMORY;
+    row(dravya_error_display(&e, &b) == DRAVYA_ERR_NONE, "an error in words");
+    says(&b, "out of memory", "memory");
+    row(_dravya_buf_reserve(&b, 1 << 62, 8) == DRAVYA_ERR_OUT_OF_MEMORY, "2^62 elements of 8 bytes");
+    dravya_buf_drop(&b);
+    return 0;
+}
+
+fn numbers(): i64 {
+    test_group("numbers");
+    var i = 0;
+    while (i < 4) {
+        var phi: f64 = 3000000000000.0;
+        var want: f64 = 0.0;
+        if (i == 0) { want = 0xbfd159016319d745; }
+        if (i == 1) { phi = 3000000000001.0; want = 0xbfcfeca8b7ac1f0f; }
+        if (i == 2) { phi = 2500000000000.0; want = 0xbfd27021798ea06d; }
+        if (i == 3) { phi = 3000000000002.0; want = 0x3f859331b5bacc4f; }
+        var a, k = dravya_drucker_prager_from_mohr_coulomb(phi, 1.0);
+        same(a, want, "an angle where the reduction takes a second pass");
+        i = i + 1;
+    }
+    # sigma1 at the top of a ply 1 m thick under N = 2^53 and M = 1/2 is 2^53 + 3, half way between two binary64s
+    var l: DravyaLamina;
+    var p: DravyaPly;
+    var n: f64[3];
+    var m: f64[3];
+    var out: f64[6];
+    dravya_lamina_carbon_epoxy(&l);
+    l.nu12 = 0.0;
+    dravya_ply_new(&p, &l, 0.0, 1.0);
+    memset(&n, 0, 24);
+    memset(&m, 0, 24);
+    n[0] = 9007199254740992.0;
+    m[0] = 0.5;
+    row(dravya_laminate_ply_stresses(&p, 1, &n, &m, &out) == 1, "a laminate that has stresses");
+    same(out[3], 9007199254740996.0, "2^53 + 3 is a tie, and goes to the even one");
+    var h: DravyaNeoHookean;
+    h.c1 = 1.0;
+    h.d1 = 0.0;
+    # an exact sum half way but for a bit far below: 1 + 2^-53 + 2^-300 is above the tie
+    var t: DravyaStress;
+    var half: f64 = 0x3CA0000000000000;
+    var far: f64 = 0x2D30000000000000;
+    dravya_stress_new(&t, 1.0, half, far, 0.0, 0.0, 0.0);
+    same(dravya_stress_i1(&t), 1.0000000000000002, "above the middle by a bit far below");
+    same(dravya_strain_from_stress(inf, -1.0), 0.0, "over an infinite modulus: +0");
+    same(dravya_paris_law_rate(2.0, nan, 1.0), nan, "1 to a power that is a NaN");
+    same(dravya_neo_hookean_strain_energy(&h, 27.0, 27.0), 0.0, "27^(1/3) is exactly 3: no energy");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    solids();
+    names();
+    materials();
+    laws();
+    fatigue();
+    cracks();
+    laminates();
+    pictures();
+    equals();
+    texts();
+    numbers();
+    var b: DravyaBuf;
+    dravya_buf_init(&b, 0);
+    row(_dravya_buf_append(&b, "x", 1, 1) == DRAVYA_ERR_NONE, "appended");
+    row(_dravya_buf_append(&b, "x", 0x7FFFFFFFFFFFFFFF, 1) == DRAVYA_ERR_OUT_OF_MEMORY, "2^63 - 1 bytes more");
+    dravya_buf_drop(&b);
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

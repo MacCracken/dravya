@@ -58,9 +58,9 @@ def factor(job):
 
 if __name__ == "__main__":
     with ProcessPoolExecutor(4) as pool:
-        got = list(pool.map(factor, (("2", "0.03125"), ("2", "0.015625"), ("3", "0.015625"), ("7.5", "0.015625"))))
+        got = list(pool.map(factor, (("2", "0.0234375"), ("2", "0.015625"), ("3", "0.015625"), ("7.5", "0.015625"))))
     best = got[1]
-    for v in got[1:]:
+    for v in got:
         assert abs(v - best) < D(10) ** -42, got
     text = str(best)[:42]
     print("F =", text)

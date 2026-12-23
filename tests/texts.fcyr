@@ -20,32 +20,7 @@ include "src/fracture.cyr"
 include "src/bridge.cyr"
 include "src/composite.cyr"
 include "src/soorat.cyr"
-
-var state = 0x2545F4914F6CDD1D;
-var bad = 0;
-
-# The next 64 pseudo-random bits (xorshift64*).
-fn roll(): i64 {
-    state = state ^ (state >> 12);
-    state = state ^ (state << 25);
-    state = state ^ (state >> 27);
-    return state * 0x2545F4914F6CDD1D;
-}
-
-# A number from 0 to n - 1.
-fn below(n): i64 { return (roll() >> 1) % n; }
-
-# Counts a property that does not hold, and names it.
-fn want(ok, what: cstring, whose: cstring): i64 {
-    if (ok == 1) { return 0; }
-    bad = bad + 1;
-    if (bad <= 40) {
-        print(whose, strlen(whose));
-        print(": ", 2);
-        println(what);
-    }
-    return 0;
-}
+include "tests/dice.cyr"
 
 # A reader and its writer: `seed` with bytes changed, dropped, doubled or cut off.
 fn texts(name: cstring, from, to, drop, seed: cstring): i64 {
@@ -146,7 +121,7 @@ fn main() {
       + "\"field_name\":\"von_mises\",\"min_value\":-2.0,\"max_value\":5.0,\"unit\":\"Pa\"}");
     texts("deformation", &dravya_deformation_from_json, &dravya_deformation_to_json, &dravya_deformation_drop,
       "{\"positions\":[[0.0,0.0,0.0],[1.0,2.0,3.0]],\"displacements\":[[3.0,4.0,0.0],[0.5,0.0,-0.25]],"
-      + "\"magnitudes\":[5.0],\"max_displacement\":5.0,\"display_scale\":2.0}");
+      + "\"magnitudes\":[5.0,0.5590169943749475],\"max_displacement\":5.0,\"display_scale\":2.0}");
     texts("fracture_path", &dravya_fracture_path_from_json, &dravya_fracture_path_to_json, &dravya_fracture_path_drop,
       "{\"crack_path\":[[0.0,0.0],[0.0,1.0],[2.0,3.0]],\"stress_intensity\":[3.0,4.0],\"k_ic\":50000000.0,"
       + "\"crack_length\":0.01}");

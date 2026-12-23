@@ -1,0 +1,351 @@
+# rust_tests_laws.tcyr — what 1.2.1's own tests of beam, bridge, composite, constitutive and elastic ask for and no
+# other suite says. Each block names its Rust test. The expected values are exact ones, rounded once: a square over a
+# square, or from scripts/truth.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "tests/say.cyr"
+
+var inf: f64 = 0x7FF0000000000000;
+
+# How many of n numbers are not 0.
+fn not_zero(p: *f64, n): i64 {
+    var k = 0;
+    var c = 0;
+    while (k < n) {
+        if (cell(p, k) != 0.0) { c = c + 1; }
+        k = k + 1;
+    }
+    return c;
+}
+
+fn stress_strain(): i64 {
+    test_group("constitutive: one dimension");
+    # epp_material_wrapper
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var s, y = dravya_elastic_perfectly_plastic_material(&m, 0.01);
+    assert_eq(y, 1, "steel yields at 1 %");
+    same(s, 250000000.0, "at its yield strength");
+    var s2, y2 = dravya_elastic_perfectly_plastic_material(&m, -0.01);
+    assert_eq(y2, 1, "in compression too");
+    same(s2, -250000000.0, "with the sign");
+    var s3, y3 = dravya_elastic_perfectly_plastic_material(&m, 0.001);
+    assert_eq(y3, 0, "at 0.1 % it does not");
+    same(s3, 200000000.0, "E eps");
+
+    # epp_nan_not_reported_as_yielded: the flag is said in behaviour.tcyr, the stress is not.
+    var s4, y4 = dravya_elastic_perfectly_plastic(200000000000.0, 250000000.0, F64_NAN);
+    same(s4, F64_NAN, "a NaN strain is a NaN stress");
+    assert_eq(y4, 0, "that has not yielded");
+
+    # ramberg_osgood_stress_rejects_invalid_params
+    var err: DravyaError;
+    var out: f64[1];
+    out[0] = 5.0;
+    assert_eq(dravya_ramberg_osgood_stress(200000000000.0, 0.0, 10.0, 0.01, &out, &err), DRAVYA_ERR_INVALID_PARAMETER,
+      "K = 0");
+    assert_eq(dravya_ramberg_osgood_stress(200000000000.0, 1000000000.0, 0.5, 0.01, &out, &err),
+      DRAVYA_ERR_INVALID_PARAMETER, "n < 1");
+    assert_eq(dravya_ramberg_osgood_stress(200000000000.0, F64_NAN, 10.0, 0.01, &out, &err),
+      DRAVYA_ERR_INVALID_PARAMETER, "K = NaN");
+    same(out[0], 5.0, "refusals leave the output");
+    assert_eq(dravya_ramberg_osgood_stress(200000000000.0, 1000000000.0, 10.0, 0.0, &out, &err), DRAVYA_ERR_NONE,
+      "no strain");
+    same(out[0], 0.0, "is no stress");
+    return 0;
+}
+
+fn matrices(): i64 {
+    test_group("constitutive: three dimensions");
+    # stiffness_matrix_inadmissible_poisson_is_zero: the proved rows stop at -1.
+    var c: f64[36];
+    dravya_stiffness_matrix(200000000000.0, -1.2, &c);
+    assert_eq(not_zero(&c, 36), 0, "nu = -1.2 is no solid");
+    dravya_stiffness_matrix(200000000000.0, 0.6, &c);
+    assert_eq(not_zero(&c, 36), 0, "nor is nu = 0.6");
+    dravya_stiffness_matrix(200000000000.0, 0.3, &c);
+    assert_eq(not_zero(&c, 36), 12, "nu = 0.3 is one");
+    return 0;
+}
+
+fn json(): i64 {
+    test_group("constitutive: JSON of 1.2.0");
+    # hardening_deserializes_without_plastic_strain_field: json.tcyr says it for the first of the three.
+    var err: DravyaError;
+    var iso: DravyaIsotropicHardening;
+    iso.plastic_strain = 7.0;
+    var t = "{\"initial_yield\":250e6,\"hardening_modulus\":10e9,\"accumulated_plastic_strain\":0.0}";
+    assert_eq(dravya_isotropic_hardening_from_json(&iso, t, strlen(t), &err), DRAVYA_ERR_NONE, "isotropic");
+    same(iso.plastic_strain, 0.0, "no plastic strain");
+    same(iso.hardening_modulus, 10000000000.0, "H");
+    var kin: DravyaKinematicHardening;
+    kin.plastic_strain = 7.0;
+    t = "{\"yield_strength\":250e6,\"hardening_modulus\":10e9,\"back_stress\":0.0}";
+    assert_eq(dravya_kinematic_hardening_from_json(&kin, t, strlen(t), &err), DRAVYA_ERR_NONE, "kinematic");
+    same(kin.plastic_strain, 0.0, "no plastic strain");
+    same(kin.yield_strength, 250000000.0, "yield");
+    var com: DravyaCombinedHardening;
+    com.plastic_strain = 7.0;
+    t = "{\"initial_yield\":250e6,\"iso_modulus\":5e9,\"kin_modulus\":5e9,"
+        + "\"accumulated_plastic_strain\":0.0,\"back_stress\":0.0}";
+    assert_eq(dravya_combined_hardening_from_json(&com, t, strlen(t), &err), DRAVYA_ERR_NONE, "combined");
+    same(com.plastic_strain, 0.0, "no plastic strain");
+    same(com.kin_modulus, 5000000000.0, "C");
+    # Any other field has to be there.
+    t = "{\"yield_strength\":250e6,\"hardening_modulus\":10e9}";
+    assert_eq(dravya_kinematic_hardening_from_json(&kin, t, strlen(t), &err), DRAVYA_ERR_DESERIALIZE, "no back stress");
+    return 0;
+}
+
+# Hashin's four indices, the three summaries and the verdict, at a stress in Pa.
+fn hashin(l: *DravyaLamina, s1: f64, s2: f64, t: f64, ft: f64, fc: f64, mt: f64, mc: f64, failed, what: cstring): i64 {
+    var s: DravyaPlyStress;
+    s.sigma1 = s1;
+    s.sigma2 = s2;
+    s.tau12 = t;
+    var h: DravyaHashinResult;
+    h.fiber_tension = 7.0;
+    h.fiber_compression = 7.0;
+    h.matrix_tension = 7.0;
+    h.matrix_compression = 7.0;
+    dravya_hashin_failure(&s, l, &h);
+    same(h.fiber_tension, ft, what);
+    same(h.fiber_compression, fc, "  fiber compression");
+    same(h.matrix_tension, mt, "  matrix tension");
+    same(h.matrix_compression, mc, "  matrix compression");
+    var f: f64 = ft;
+    if (fc > ft) { f = fc; }
+    var m: f64 = mt;
+    if (mc > mt) { m = mc; }
+    same(dravya_hashin_fiber_index(&h), f, "  the fibers' index");
+    same(dravya_hashin_matrix_index(&h), m, "  the matrix's index");
+    if (m > f) { f = m; }
+    same(dravya_hashin_max_index(&h), f, "  the largest index");
+    assert_eq(dravya_hashin_is_failed(&h), failed, "  the verdict");
+    return 0;
+}
+
+fn criteria(): i64 {
+    test_group("composite: Hashin by mode");
+    var l: DravyaLamina;
+    dravya_lamina_carbon_epoxy(&l);
+    # hashin_no_failure
+    hashin(&l, 100000000.0, 10000000.0, 5000000.0, 0x3F811A2B3C4D5E70, 0.0, 0x3FC20EECAF953EDC, 0.0, 0, "low stress");
+    # hashin_fiber_tension: (4 / 3)^2
+    hashin(&l, 2000000000.0, 0.0, 0.0, 0x3FFC71C71C71C71C, 0.0, 0.0, 0.0, 1, "fibers pulled");
+    # hashin_fiber_compression: (5 / 3)^2
+    hashin(&l, -1500000000.0, 0.0, 0.0, 0.0, 0x400638E38E38E38E, 0.0, 0.0, 1, "fibers pressed");
+    # hashin_matrix_tension, hashin_distinguishes_modes: (100 / 27)^2, and nothing for the fibers
+    hashin(&l, 0.0, 100000000.0, 0.0, 0.0, 0.0, 0x402B6F51D2593237, 0.0, 1, "the matrix pulled");
+    # The fourth mode, which no Rust test has: (300 / 200)^2
+    hashin(&l, 0.0, -300000000.0, 0.0, 0.0, 0.0, 0.0, 2.25, 1, "the matrix pressed");
+    # hashin_pure_shear_is_not_fiber_failure: S itself is 1 for the matrix, exactly, and that is failure
+    hashin(&l, 0.0, 0.0, 80000000.0, 0.0, 0.0, 1.0, 0.0, 1, "pure shear");
+    hashin(&l, 0.0, 0.0, 79999999.0, 0.0, 0.0, 0x3FEFFFFFF29406B4, 0.0, 0, "a little less");
+    # and with sigma1 > 0 it counts for the fibers: 1 / 225 + 1, or without it 1 / 225
+    hashin(&l, 100000000.0, 0.0, 80000000.0, 0x3FF0123456789ABD, 0.0, 1.0, 0.0, 1, "pulled and sheared");
+    var s: DravyaPlyStress;
+    var h: DravyaHashinResult;
+    s.sigma1 = 100000000.0;
+    s.sigma2 = 0.0;
+    s.tau12 = 80000000.0;
+    dravya_hashin_failure_with_alpha(&s, &l, 0.0, &h);
+    same(h.fiber_tension, 0x3F723456789ABCDF, "Hashin and Rotem");
+    # hashin_zero_strength_is_failure_not_nan
+    l.s12 = 0.0;
+    hashin(&l, 2000000000.0, 0.0, 0.0, inf, inf, inf, inf, 1, "no shear strength");
+
+    # max_strain_fiber_failure: twice the strain that the fibers bear
+    var a: DravyaStrainAllowables;
+    a.eps1t = 0.01;
+    a.eps1c = 0.008;
+    a.eps2t = 0.005;
+    a.eps2c = 0.02;
+    a.gamma12_max = 0.02;
+    same(dravya_max_strain_failure_index(0.02, 0.0, 0.0, &a), 2.0, "maximum strain, fibers pulled");
+
+    test_group("composite: a NaN is not safe");
+    # failure_indices_propagate_nan
+    dravya_lamina_carbon_epoxy(&l);
+    s.sigma1 = F64_NAN;
+    s.sigma2 = 1000000.0;
+    s.tau12 = 1000000.0;
+    same(dravya_max_stress_failure_index(&s, &l), F64_NAN, "maximum stress");
+    same(dravya_tsai_hill_failure_index(&s, &l), F64_NAN, "Tsai-Hill");
+    same(dravya_tsai_wu_failure_index(&s, &l), F64_NAN, "Tsai-Wu");
+    same(dravya_max_strain_failure_index(F64_NAN, 0.001, 0.001, &a), F64_NAN, "maximum strain");
+    dravya_hashin_failure(&s, &l, &h);
+    same(h.fiber_tension, F64_NAN, "Hashin, sigma1 a NaN: fibers");
+    same(h.fiber_compression, F64_NAN, "either way");
+    same(h.matrix_compression, 0.0, "the matrix does not take sigma1");
+    assert_eq(dravya_hashin_is_failed(&h), 0, "not certain to have failed");
+    s.sigma1 = 0.0;
+    s.sigma2 = F64_NAN;
+    dravya_hashin_failure(&s, &l, &h);
+    same(h.matrix_tension, F64_NAN, "sigma2 a NaN: the matrix");
+    same(h.matrix_compression, F64_NAN, "either way");
+    h.fiber_tension = F64_NAN;
+    h.fiber_compression = 0.0;
+    h.matrix_tension = 0.5;
+    h.matrix_compression = 0.0;
+    same(dravya_hashin_max_index(&h), F64_NAN, "Hashin's largest");
+    same(dravya_hashin_fiber_index(&h), F64_NAN, "the fibers'");
+    same(dravya_hashin_matrix_index(&h), 0.5, "but not the matrix's");
+    return 0;
+}
+
+fn plies(): i64 {
+    test_group("composite: laminae and laminates");
+    # lamina_validate_and_inadmissible_stiffness
+    var err: DravyaError;
+    var l: DravyaLamina;
+    var q: f64[9];
+    dravya_lamina_glass_epoxy(&l);
+    assert_eq(dravya_lamina_validate(&l, &err), DRAVYA_ERR_NONE, "E-glass is a lamina");
+    dravya_lamina_carbon_epoxy(&l);
+    l.e1 = 1000000000.0;
+    l.e2 = 10000000000.0;
+    l.nu12 = 0.5;
+    assert_eq(dravya_lamina_validate(&l, &err), DRAVYA_ERR_INVALID_PARAMETER, "nu12^2 E2 / E1 = 2.5 is none");
+    dravya_lamina_stiffness_matrix(&l, &q);
+    assert_eq(not_zero(&q, 9), 0, "and has no stiffness");
+    dravya_lamina_carbon_epoxy(&l);
+    l.yt = -1.0;
+    assert_eq(dravya_lamina_validate(&l, &err), DRAVYA_ERR_INVALID_PARAMETER, "a strength below 0");
+    dravya_lamina_carbon_epoxy(&l);
+    l.e2 = 0.0;
+    l.g12 = 0.0;
+    dravya_lamina_stiffness_matrix(&l, &q);
+    same(q[0], 138000000000.0, "a cracked ply keeps its fibers");
+    assert_eq(not_zero(&q, 9), 1, "and nothing else");
+
+    # symmetric_laminate_faces_equal: its last line, a laminate of no plies
+    var forces: f64[3];
+    var moments: f64[3];
+    var out: f64[6];
+    memset(&moments, 0, 24);
+    memset(&forces, 0, 24);
+    forces[0] = 100000.0;
+    out[0] = 5.0;
+    assert_eq(dravya_laminate_ply_stresses(0, 0, &forces, &moments, &out), 0, "no plies, no stresses");
+    same(out[0], 5.0, "nothing written");
+
+    # unsymmetric_ply_stresses_satisfy_equilibrium: [0/90] under Nx = 100 kN/m alone, which bends it. The faces of each
+    # ply, in Pa; they add up to Nx and to no moment.
+    var two: i64[22];
+    var right: f64 = 1.5707963267948966;
+    dravya_lamina_carbon_epoxy(&l);
+    dravya_ply_new(&two, &l, 0.0, 0.000125);
+    dravya_ply_new(&two + 88, &l, right, 0.000125);
+    var faces: f64[12];
+    var want: i64[12];
+    want[0] = 0xC1BB37ED315A54C3;
+    want[1] = 0xC16DA58599F695EE;
+    want[2] = 0x3DF59D98E4FE8871;
+    want[3] = 0x41D853F0BD64D468;
+    want[4] = 0x417DA58599F695EE;
+    want[5] = 0x3DD2E87F9F7B5687;
+    want[6] = 0xC17DA58599F695EE;
+    want[7] = 0x419EB22F92BD78BE;
+    want[8] = 0xBE41DF5B67A7EB7B;
+    want[9] = 0x416DA58599F695EE;
+    want[10] = 0x41B199AE5717A4F4;
+    want[11] = 0xBE538DA40C4E3994;
+    assert_eq(dravya_laminate_ply_stresses(&two, 2, &forces, &moments, &faces), 1, "[0/90] has a solution");
+    var i = 0;
+    while (i < 12) {
+        same(faces[i], load64(&want + 8 * i), "a stress at a face");
+        i = i + 1;
+    }
+
+    # The four progressive_failure tests take the default factors.
+    var d: DravyaDegradationFactors;
+    dravya_degradation_factors_default(&d);
+    same(d.fiber_tension, 0.07, "left of E1 after fibers fail in tension");
+    same(d.fiber_compression, 0.14, "and in compression");
+    same(d.matrix_tension, 0.2, "left of E2 and G12 after the matrix fails in tension");
+    same(d.matrix_compression, 0.4, "and in compression");
+    # progressive_failure_detects_fiber_after_matrix and progressive_failure_reports_non_convergence: [0/90/90/0]
+    var p: i64[44];
+    dravya_ply_new(&p, &l, 0.0, 0.000125);
+    dravya_ply_new(&p + 88, &l, right, 0.000125);
+    dravya_ply_new(&p + 176, &l, right, 0.000125);
+    dravya_ply_new(&p + 264, &l, 0.0, 0.000125);
+    forces[0] = 400000.0;
+    forces[1] = 400000.0;
+    var r: DravyaProgressiveFailureResult;
+    assert_eq(dravya_progressive_failure(&p, 4, &forces, &d, 20, &r), DRAVYA_ERR_NONE, "400 kN/m both ways");
+    assert_eq(r.iterations, 3, "the matrix, then the fibers, then nothing new");
+    assert_eq(r.converged, 1, "converged");
+    assert_eq(r.collapsed, 1, "collapsed");
+    var k = 0;
+    while (k < 4) {
+        assert_eq(load8(r.fiber_failed.ptr + k), 1, "fibers");
+        assert_eq(load8(r.matrix_failed.ptr + k), 1, "matrix");
+        same(cell(r.plies.ptr + 88 * k, 0), 9660000000.0, "7 % of E1");
+        k = k + 1;
+    }
+    dravya_progressive_failure_result_drop(&r);
+    assert_eq(dravya_progressive_failure(&p, 4, &forces, &d, 1, &r), DRAVYA_ERR_NONE, "with one pass");
+    assert_eq(r.iterations, 1, "one");
+    assert_eq(r.converged, 0, "damage in the last pass is no end");
+    dravya_progressive_failure_result_drop(&r);
+    forces[0] = 1000.0;
+    forces[1] = 0.0;
+    assert_eq(dravya_progressive_failure(&p, 4, &forces, &d, 1, &r), DRAVYA_ERR_NONE, "1 kN/m");
+    assert_eq(r.converged, 1, "none in it is");
+    assert_eq(r.collapsed, 0, "whole");
+    assert_eq(dravya_ply_eq(r.plies.ptr, &p), 1, "untouched");
+    dravya_progressive_failure_result_drop(&r);
+    return 0;
+}
+
+fn minerals(): i64 {
+    test_group("bridge: minerals");
+    # mineral_density_rejects_bad_input: a NaN
+    var f: f64[2];
+    var d: f64[2];
+    f[0] = 0.5;
+    f[1] = F64_NAN;
+    d[0] = 2650.0;
+    d[1] = 2600.0;
+    same(dravya_mineral_fractions_to_density(&f, &d, 2), 0.0, "a share that is a NaN");
+    f[0] = 1.5;
+    f[1] = -0.5;
+    same(dravya_mineral_fractions_to_density(&f, &d, 2), 0.0, "one below 0, though they add up to 1");
+    f[0] = 3.0;
+    f[1] = 2.0;
+    same(dravya_mineral_fractions_to_density(&f, &d, 2), 2630.0, "parts of 5");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    stress_strain();
+    matrices();
+    json();
+    criteria();
+    plies();
+    minerals();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

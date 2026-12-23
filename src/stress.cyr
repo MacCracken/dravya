@@ -30,9 +30,9 @@ fn dravya_stress_uniaxial(s: *DravyaStress, sigma: f64): i64 {
     return dravya_stress_new(s, sigma, 0.0, 0.0, 0.0, 0.0, 0.0);
 }
 
-# The same normal stress in every direction.
-fn dravya_stress_hydrostatic_state(s: *DravyaStress, pressure: f64): i64 {
-    return dravya_stress_new(s, pressure, pressure, pressure, 0.0, 0.0, 0.0);
+# The same normal stress in every direction: tension for a positive sigma, so that a pressure p is sigma = -p.
+fn dravya_stress_hydrostatic_state(s: *DravyaStress, sigma: f64): i64 {
+    return dravya_stress_new(s, sigma, sigma, sigma, 0.0, 0.0, 0.0);
 }
 
 # Pure shear in the xy plane.
@@ -71,8 +71,13 @@ fn _dravya_six_scale(a, factor: f64, out): i64 {
     return 0;
 }
 
+# out = a + b, component by component. `out` may be `a` or `b`.
 fn dravya_stress_add(a: *DravyaStress, b: *DravyaStress, out: *DravyaStress): i64 { return _dravya_six_add(a, b, out); }
+
+# out = a - b, component by component. `out` may be `a` or `b`.
 fn dravya_stress_sub(a: *DravyaStress, b: *DravyaStress, out: *DravyaStress): i64 { return _dravya_six_sub(a, b, out); }
+
+# out = factor * a, component by component. `out` may be `a`.
 fn dravya_stress_scale(a: *DravyaStress, factor: f64, out: *DravyaStress): i64 {
     return _dravya_six_scale(a, factor, out);
 }
@@ -90,7 +95,7 @@ fn _dravya_six_deviatoric(s, out): i64 {
     var y: f64 = load64(s + 8);
     var z: f64 = load64(s + 16);
     return _dravya_six_new(out, _dravya_deviator(x, y, z), _dravya_deviator(y, z, x), _dravya_deviator(z, x, y),
-      load64(s + 24), load64(s + 32), load64(s + 40));
+      _drx_fadd(load64(s + 24), 0.0), _drx_fadd(load64(s + 32), 0.0), _drx_fadd(load64(s + 40), 0.0));
 }
 
 # The sum of the first three of six.
@@ -426,9 +431,11 @@ fn _dravya_six_from_json(s, p, n, err: *DravyaError): i64 {
 #must_use
 fn dravya_stress_eq(a: *DravyaStress, b: *DravyaStress): i64 { return _dravya_cells_eq(a, b, 6); }
 
+# Appends the stress as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_stress_to_json(s: *DravyaStress, out: *DravyaBuf): i64 { return _dravya_six_to_json(s, out); }
 
+# Reads the `n` bytes at `p` as a stress: DRAVYA_ERR_NONE, or a code with the output as it was. `err` may be 0.
 #must_use
 fn dravya_stress_from_json(s: *DravyaStress, p, n, err: *DravyaError): i64 {
     return _dravya_six_from_json(s, p, n, err);

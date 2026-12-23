@@ -36,9 +36,13 @@ fn there_and_back(rec, other, to, from, eq, text: cstring): i64 {
 
 # Asserts that `from` refuses `text` with this error, and leaves the record at `rec`, of `size` bytes, as it was.
 fn refuses(rec, size, from, text: cstring, want: cstring): i64 {
+    return refuses_as(rec, size, from, text, DRAVYA_ERR_DESERIALIZE, want);
+}
+
+fn refuses_as(rec, size, from, text: cstring, code, want: cstring): i64 {
     var before: i64[32];
     memcpy(&before, rec, size);
-    assert_eq(fncall4(from, rec, text, strlen(text), err), DRAVYA_ERR_DESERIALIZE, text);
+    assert_eq(fncall4(from, rec, text, strlen(text), err), code, text);
     tells(err, want);
     assert_eq(memeq(&before, rec, size), 1, "left as it was");
     return 0;
@@ -244,6 +248,20 @@ fn pictures(): i64 {
     same(b.max_value, 0.0, "nothing");
     dravya_stress_field_drop(&b);
 
+    var size = sizeof(DravyaStressFieldVisualization);
+    refuses_as(&b, size, &dravya_stress_field_from_json,
+      "{\"values\":[1,2],\"dimensions\":[1000,1000],\"origin\":[0,0],\"spacing\":0.1,\"field_name\":\"\","
+      + "\"min_value\":1,\"max_value\":2,\"unit\":\"\"}", DRAVYA_ERR_INVALID_PARAMETER,
+      "invalid parameter: values = 2 (length must equal dimensions[0] * dimensions[1])");
+    refuses_as(&b, size, &dravya_stress_field_from_json,
+      "{\"values\":[1],\"dimensions\":[18446744073709551615,18446744073709551615],\"origin\":[0,0],\"spacing\":0.1,"
+      + "\"field_name\":\"\",\"min_value\":1,\"max_value\":1,\"unit\":\"\"}", DRAVYA_ERR_INVALID_PARAMETER,
+      "invalid parameter: values = 1 (length must equal dimensions[0] * dimensions[1])");
+    refuses_as(&b, size, &dravya_stress_field_from_json,
+      "{\"values\":[1],\"dimensions\":[1,1],\"origin\":[0,0],\"spacing\":-1,\"field_name\":\"\",\"min_value\":1,"
+      + "\"max_value\":1,\"unit\":\"\"}", DRAVYA_ERR_INVALID_PARAMETER,
+      "invalid parameter: spacing = -1 (must be positive and finite)");
+
     test_group("shapes");
     v[0] = 0.0;
     v[1] = 0.0;
@@ -262,6 +280,8 @@ fn pictures(): i64 {
     var r: DravyaDeformationVisualization;
     assert_eq(dravya_deformation_try_new(&s, &v, 2, &d, 1, 2.0, err), DRAVYA_ERR_INVALID_PARAMETER, "one is missing");
     tells(err, "invalid parameter: displacements = 1 (must have one displacement per position)");
+    assert_eq(dravya_deformation_try_new(&s, &v, -1, &d, -1, 2.0, err), DRAVYA_ERR_INVALID_PARAMETER, "less than none");
+    tells(err, "invalid parameter: positions = -1 (their number must not be negative)");
     assert_eq(dravya_deformation_try_new(&s, &v, 2, &d, 2, inf, err), DRAVYA_ERR_INVALID_PARAMETER, "no scale");
     assert_eq(dravya_deformation_try_new(&s, &v, 2, &d, 2, 2.0, err), DRAVYA_ERR_NONE, "two nodes");
     same(cell(s.magnitudes.ptr, 0), 5.0, "3, 4, 5");
@@ -271,12 +291,19 @@ fn pictures(): i64 {
     same(x[0], 2.0, "1 + 2 * 0.5");
     same(x[2], 2.5, "3 - 2 * 0.25");
     assert_eq(dravya_deformation_deformed_position(&s, 2, &x), 0, "there is no node 2");
-    s.magnitudes.len = 1;
     there_and_back(&s, &r, &dravya_deformation_to_json, &dravya_deformation_from_json, &dravya_deformation_eq,
       "{\"positions\":[[0.0,0.0,0.0],[1.0,2.0,3.0]],\"displacements\":[[3.0,4.0,0.0],[0.5,0.0,-0.25]],"
-      + "\"magnitudes\":[5.0],\"max_displacement\":5.0,\"display_scale\":2.0}");
+      + "\"magnitudes\":[5.0,0.5590169943749475],\"max_displacement\":5.0,\"display_scale\":2.0}");
     dravya_deformation_drop(&s);
     dravya_deformation_drop(&r);
+    refuses_as(&s, sizeof(DravyaDeformationVisualization), &dravya_deformation_from_json,
+      "{\"positions\":[[0,0,0],[1,2,3]],\"displacements\":[[3,4,0]],\"magnitudes\":[5],\"max_displacement\":5,"
+      + "\"display_scale\":2}", DRAVYA_ERR_INVALID_PARAMETER,
+      "invalid parameter: displacements = 1 (must have one displacement per position)");
+    refuses_as(&s, sizeof(DravyaDeformationVisualization), &dravya_deformation_from_json,
+      "{\"positions\":[[0,0,0]],\"displacements\":[[3,4,0]],\"magnitudes\":[],\"max_displacement\":5,"
+      + "\"display_scale\":2}", DRAVYA_ERR_INVALID_PARAMETER,
+      "invalid parameter: magnitudes = 0 (must have one magnitude per displacement)");
 
     test_group("cracks");
     var c: DravyaFractureVisualization;
@@ -298,6 +325,16 @@ fn pictures(): i64 {
       + "\"max_damage\":1.0}");
     dravya_damage_map_drop(&m);
     dravya_damage_map_drop(&o);
+    refuses_as(&m, sizeof(DravyaFatigueDamageMap), &dravya_damage_map_from_json,
+      "{\"damage\":[1],\"dimensions\":[9,9],\"spacing\":1,\"cycles\":1,\"max_damage\":1}",
+      DRAVYA_ERR_INVALID_PARAMETER,
+      "invalid parameter: values = 1 (length must equal dimensions[0] * dimensions[1])");
+    refuses_as(&m, sizeof(DravyaFatigueDamageMap), &dravya_damage_map_from_json,
+      "{\"damage\":[-0.5],\"dimensions\":[1,1],\"spacing\":1,\"cycles\":1,\"max_damage\":0}",
+      DRAVYA_ERR_INVALID_PARAMETER, "invalid parameter: damage = -0.5 (damage must be non-negative)");
+    refuses_as(&m, sizeof(DravyaFatigueDamageMap), &dravya_damage_map_from_json,
+      "{\"damage\":[0.5],\"dimensions\":[1,1],\"spacing\":0,\"cycles\":1,\"max_damage\":0}",
+      DRAVYA_ERR_INVALID_PARAMETER, "invalid parameter: spacing = 0 (must be positive and finite)");
     v[1] = -0.5;
     assert_eq(dravya_damage_map_try_from_values(&m, &v, 4, 2, 2, 0.5, 9, err), DRAVYA_ERR_INVALID_PARAMETER, "below 0");
     tells(err, "invalid parameter: damage = -0.5 (damage must be non-negative)");

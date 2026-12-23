@@ -3,7 +3,7 @@
 
 # |a| / b, or 0.0 for a b that is not positive.
 fn _dravya_per(a: f64, b: f64): f64 {
-    if (b <= 0.0) { return 0.0; }
+    if (b <= 0.0) { return _dravya_answer(0.0, a, 0.0, 0.0); }
     return _drx_fdiv(f64_abs(a), b);
 }
 
@@ -20,7 +20,7 @@ fn dravya_bone_density_to_youngs_modulus(density: f64): f64 {
     return _drx_quot(&w, _drx_muli(&w, _drx_powi(&w, density, 3), 379), _drx_i(&w, 100));
 }
 
-# Compressive yield strength of bone in Pa, for a positive apparent density in kg/m^3.
+# Compressive strength of bone in Pa, for a positive apparent density in kg/m^3.
 fn _dravya_bone_strength(w, density: f64): *DrX {
     # the ash density in g/cm^3 is 3 rho / 5000, and 0.317 is 1585 / 5000
     var three = _drx_muli(w, _drx_f(w, density), 3);
@@ -31,13 +31,14 @@ fn _dravya_bone_strength(w, density: f64): *DrX {
     return _drx_muli(w, _drx_powq(w, ash, 172, 100), 114000000);
 }
 
-# Compressive yield strength of bone, in Pa, from its apparent density in kg/m^3 (Keyak et al. 1998): with the ash
-# density a in g/cm^3, 137 a^1.88 MPa below 0.317 and 114 a^1.72 MPa from there on, and a = 0.6 of the apparent density
-# (Schileo et al. 2008). Cortical bone, 1800 kg/m^3, comes to about 130 MPa, and trabecular, 500 kg/m^3, to 14 MPa. The
-# branches meet within 0.2 %. 0.0 for a density that is not positive, or a NaN.
+# Ultimate compressive strength of bone, in Pa, from its apparent density in kg/m^3, which finite element models of
+# bones take as its yield strength (Keyak et al., as Wako et al. 2018, Table 1, have it): with the ash density a in
+# g/cm^3, 137 a^1.88 MPa below 0.317 and 114 a^1.72 MPa from there on, which meet within 0.01 %, and a = 0.6 of the
+# apparent density (0.598 measured, Schileo et al. 2008). Trabecular bone of 500 kg/m^3 comes to 14 MPa, and cortical of
+# 1800 to 130 MPa, which is low for a dense one. 0.0 for a density that is not positive.
 #must_use
 fn dravya_bone_density_to_yield_strength(density: f64): f64 {
-    if (density != density || density <= 0.0) { return 0.0; }
+    if (density <= 0.0) { return 0.0; }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
     return _drx_out(_dravya_bone_strength(&w, density));
@@ -56,11 +57,12 @@ fn dravya_tendon_strain_to_force(strain: f64, e: f64, cross_section: f64): f64 {
     return _dravya_product(e, cross_section, strain, 1.0);
 }
 
-# Safety factor of bone under a stress: the yield strength of its density over |stress|. Infinite for no stress.
+# Safety factor of bone under a stress: the yield strength of its density over |stress|. Infinite for no stress, and
+# otherwise 0.0 for a density that is not positive.
 #must_use
 fn dravya_bone_safety_factor(applied_stress: f64, density: f64): f64 {
-    if (applied_stress == 0.0) { return _drx_from_bits(_DRX_INF_BITS); }
-    if (density != density || density <= 0.0) { return _drx_fdiv(0.0, applied_stress); }
+    if (applied_stress == 0.0) { return _dravya_answer(_drx_from_bits(_DRX_INF_BITS), density, 0.0, 0.0); }
+    if (density <= 0.0) { return _dravya_answer(0.0, applied_stress, 0.0, 0.0); }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
     return _drx_out(_drx_div(&w, _dravya_bone_strength(&w, density), _drx_f(&w, f64_abs(applied_stress))));
@@ -107,11 +109,10 @@ fn dravya_thermal_gradient_to_stress(gradient: f64, e: f64, expansion: f64, leng
 fn dravya_e_field_to_piezo_stress(e_field: f64, piezo_coeff: f64): f64 { return _drx_fmul(e_field, piezo_coeff); }
 
 # Magnetostrictive strain along a field: lambda_s (B / B_sat)^2, and lambda_s from saturation on. lambda_s is measured
-# from the demagnetized state, and B / B_sat stands for M / M_s. 0.0 for a saturation flux that is not positive, or a
-# NaN.
+# from the demagnetized state, and B / B_sat stands for M / M_s. 0.0 for a saturation flux that is not positive.
 #must_use
 fn dravya_magnetic_to_magnetostrictive_strain(flux: f64, saturation_strain: f64, saturation_flux: f64): f64 {
-    if (saturation_flux != saturation_flux || saturation_flux <= 0.0) { return 0.0; }
+    if (saturation_flux <= 0.0) { return _dravya_answer(0.0, flux, saturation_strain, 0.0); }
     if (f64_abs(flux) >= saturation_flux) { return _drx_fmul(saturation_strain, 1.0); }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
@@ -121,8 +122,8 @@ fn dravya_magnetic_to_magnetostrictive_strain(flux: f64, saturation_strain: f64,
 # Geology (khanij) -----------------------------------------------------------------------------------------------------
 
 # Bulk density of a mixture of `n` minerals, the mean of their densities weighted by volume: sum(f rho) / sum(f). The
-# fractions need not add up to 1. 0.0, with a warning, when a fraction is negative or either number is not finite; 0.0
-# when the fractions add up to 0.
+# fractions need not add up to 1. 0.0, with a warning, when a fraction is negative or either number is not finite, a NaN
+# included; 0.0 when the fractions add up to 0.
 #
 # 1.2.1 took two slices, and gave 0.0 for two of different lengths.
 #must_use
@@ -159,9 +160,9 @@ fn dravya_mineral_fractions_to_density(fractions: *f64, densities: *f64, n): f64
 # Toughness of a rock relative to one of 1 mm grains, by K_Ic ~ d^(-1/2): 1 / sqrt(d), with d in mm. 0.0 for a size that
 # is not positive.
 #must_use
-fn dravya_grain_size_to_toughness_scale(grain_size: f64): f64 {
-    if (grain_size <= 0.0) { return 0.0; }
+fn dravya_grain_size_to_toughness_scale(grain_size_mm: f64): f64 {
+    if (grain_size_mm <= 0.0) { return 0.0; }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
-    return _drx_root(&w, _drx_i(&w, 1), _drx_f(&w, grain_size));
+    return _drx_root(&w, _drx_i(&w, 1), _drx_f(&w, grain_size_mm));
 }

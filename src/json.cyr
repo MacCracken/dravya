@@ -2,7 +2,9 @@
 #
 # A `_to_json` function appends what serde_json writes for 1.2.1's type, byte for byte: each number in the shortest form
 # that reads back as itself, `null` for a NaN or an infinity. A `_from_json` function reads what serde_json reads, and
-# rounds each number once to nearest. Both return DRAVYA_ERR_NONE or a code, and change their output only when they
+# rounds each number once to nearest; but it refuses, even in the value of a member that the type does not have, a text
+# that is not UTF-8 or has half a surrogate pair, and nesting past 128 levels, the document's own object included, where
+# serde_json skips such a value unread. Both return DRAVYA_ERR_NONE or a code, and change their output only when they
 # succeed.
 #
 # bayan reads a document with one call inside another for each level of nesting, 128 at the most, whatever the document
@@ -48,8 +50,8 @@ fn _dravya_json_put_count(out: *DravyaBuf, n): i64 {
     return _dravya_buf_int(out, tens) | _dravya_buf_int(out, n - 10 * tens);
 }
 
-# Appends the `n` bytes at `p` in quotes with serde_json's escapes: `\"`, `\\`, `\b \t \n \f \r`, and \u00xx for the
-# other control characters.
+# Appends the `n` bytes at `p`, which have to be UTF-8, in quotes with serde_json's escapes: `\"`, `\\`, `\b \t \n \f
+# \r`, and \u00xx for the other control characters.
 #must_use
 fn _dravya_json_put_str(out: *DravyaBuf, p, n): i64 {
     var e = _dravya_buf_cstr(out, "\"");

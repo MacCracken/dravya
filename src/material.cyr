@@ -1,11 +1,12 @@
 # material.cyr — engineering materials: thirteen ready ones, and one whose properties follow a table over temperature.
 
-# A material: its name, `name_len` bytes at `name`; Young's modulus, the yield and the ultimate tensile strength in Pa;
-# Poisson's ratio; the density in kg/m^3; and the coefficient of thermal expansion in 1/K.
+# A material: its name, `name_len` bytes of UTF-8 at `name`; Young's modulus, the yield and the ultimate tensile
+# strength in Pa; Poisson's ratio; the density in kg/m^3; and the coefficient of thermal expansion in 1/K.
 #
 # `name_owned` is 1 when the name is the material's own memory, which dravya_material_drop frees: a clone's and one read
 # from JSON. The name of a ready material, or of one from dravya_material_new, is borrowed, and has to outlive it.
-# (Rust's `Cow<'static, str>`.)
+# (Rust's `Cow<'static, str>`.) A function that makes a material takes `out` to hold nothing, but for a clone in place:
+# drop one that owns its name first.
 struct DravyaMaterial {
     name; name_len; name_owned; youngs_modulus: f64; poisson_ratio: f64; yield_strength: f64;
     ultimate_tensile_strength: f64; density: f64; thermal_expansion: f64;
@@ -27,9 +28,9 @@ fn _dravya_material_put(m: *DravyaMaterial, name: cstring, e: f64, nu: f64, y: f
     return DRAVYA_ERR_NONE;
 }
 
-# Makes `m` a material. DRAVYA_ERR_INVALID_PARAMETER, naming the first that is wrong, unless E > 0, -1 < nu < 0.5, the
-# yield strength >= 0, the ultimate strength >= the yield strength and the density > 0, all of them and the expansion
-# finite.
+# Makes `m` a material; the name has to be UTF-8, or no reader takes its JSON. DRAVYA_ERR_INVALID_PARAMETER, naming the
+# first that is wrong, unless E > 0, -1 < nu < 0.5, the yield strength >= 0, the ultimate strength >= the yield strength
+# and the density > 0, all of them and the expansion finite.
 #must_use
 fn dravya_material_new(m: *DravyaMaterial, name: cstring, e: f64, nu: f64, yield_strength: f64, ultimate: f64,
   density: f64, expansion: f64, err: *DravyaError): i64 {
@@ -74,9 +75,11 @@ fn dravya_material_drop(m: *DravyaMaterial): i64 {
     return DRAVYA_ERR_NONE;
 }
 
-# Makes `out` a copy of `m` with a name of its own, to be dropped. DRAVYA_ERR_OUT_OF_MEMORY leaves `out` as it was.
+# Makes `out` a copy of `m` with a name of its own, to be dropped. `out` may be `m`, to give it a name of its own.
+# DRAVYA_ERR_OUT_OF_MEMORY leaves `out` as it was.
 #must_use
 fn dravya_material_clone(m: *DravyaMaterial, out: *DravyaMaterial): i64 {
+    if (out == m && m.name_owned == 1) { return DRAVYA_ERR_NONE; }
     var p = fl_alloc(m.name_len + 1);
     if (p == 0) { return DRAVYA_ERR_OUT_OF_MEMORY; }
     memcpy(p, m.name, m.name_len);
@@ -129,76 +132,92 @@ fn dravya_material_thermal_stress(m: *DravyaMaterial, delta_t: f64): f64 {
 }
 
 # Ready materials ------------------------------------------------------------------------------------------------------
+#
+# Each names the product and the condition its numbers are of; docs/development/sources.md has where each is printed.
+# They are typical or nominal values at room temperature, for pictures and first estimates: a design takes the
+# certificate's. What does not yield has its strength at failure as the yield strength.
 
-# Structural steel (ASTM A36 / S275). Rust's `Material::default()` too.
+# Structural steel ASTM A36, hot-rolled. The strengths are the standard's least ones, E is AISC 360's, and the rest are
+# Eurocode 3's design values. Rust's `Material::default()` too.
 fn dravya_material_steel(m: *DravyaMaterial): i64 {
     return _dravya_material_put(m, "Steel", 200000000000.0, 0.3, 250000000.0, 400000000.0, 7850.0, 0.000012);
 }
 
-# Aluminum 6061-T6.
+# Aluminum 6061-T6, typical values (Aluminum Association; Poisson's ratio MIL-HDBK-5J).
 fn dravya_material_aluminum(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Aluminum 6061-T6", 69000000000.0, 0.33, 276000000.0, 310000000.0, 2700.0,
+    return _dravya_material_put(m, "Aluminum 6061-T6", 68900000000.0, 0.33, 276000000.0, 310000000.0, 2700.0,
       0.0000236);
 }
 
-# Copper, annealed (C11000, temper OS050; MakeItFrom, after ASM Handbook vol. 2). The density is pure copper's.
+# Copper C11000, annealed to a grain of 0.050 mm, temper OS050, typical values (Copper Development Association). The
+# yield strength is that at 0.5 % extension; Poisson's ratio is oxygen-free copper's (NIST Monograph 177).
 fn dravya_material_copper(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Copper", 120000000000.0, 0.34, 69000000.0, 220000000.0, 8960.0, 0.000017);
+    return _dravya_material_put(m, "Copper", 117000000000.0, 0.346, 69000000.0, 221000000.0, 8910.0, 0.0000169);
 }
 
-# Titanium Ti-6Al-4V, annealed (Aerospace Specification Metals' datasheet; the expansion is that of 20 to 100 C).
+# Titanium Ti-6Al-4V, annealed, typical values (Aerospace Specification Metals; the expansion is that of 20 to 100 C;
+# Poisson's ratio MIL-HDBK-5J).
 fn dravya_material_titanium(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Titanium Ti-6Al-4V", 113800000000.0, 0.342, 880000000.0, 950000000.0, 4430.0,
+    return _dravya_material_put(m, "Titanium Ti-6Al-4V", 113800000000.0, 0.31, 880000000.0, 950000000.0, 4430.0,
       0.0000086);
 }
 
-# Soda-lime glass. It is brittle: its yield strength is the tensile fracture strength.
+# Soda-lime float glass, annealed (EN 572-1). It is brittle: both strengths are the characteristic bending strength for
+# a short load, which 5 panes in 100 fall below.
 fn dravya_material_glass(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Glass", 70000000000.0, 0.22, 33000000.0, 33000000.0, 2500.0, 0.000009);
+    return _dravya_material_put(m, "Glass", 70000000000.0, 0.2, 45000000.0, 45000000.0, 2500.0, 0.000009);
 }
 
-# Natural rubber, vulcanized. Compounds differ much; the yield strength is about the tensile strength.
+# Natural rubber, vulcanized, filled with carbon black to a hardness of 60 IRHD (after Lindley). Young's modulus is that
+# of small strains; both strengths are the tensile strength at break. Compounds differ much, and the expansion is the
+# least certain number here.
 fn dravya_material_rubber(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Rubber", 10000000.0, 0.49, 15000000.0, 15000000.0, 1100.0, 0.00012);
+    return _dravya_material_put(m, "Rubber", 4450000.0, 0.4997, 26000000.0, 26000000.0, 1091.0, 0.00012);
 }
 
-# Concrete of normal strength (C30). Its yield strength is the compressive strength; in tension it holds about 3 MPa.
+# Plain concrete C30/37 at 28 days (EN 1992-1-1; density fib Model Code 2010). It is brittle: both strengths are the
+# mean tensile strength. In compression it holds ten times that: 30 MPa characteristic, 38 MPa on average.
 fn dravya_material_concrete(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Concrete", 30000000000.0, 0.2, 30000000.0, 30000000.0, 2400.0, 0.000012);
+    return _dravya_material_put(m, "Concrete", 33000000000.0, 0.2, 2900000.0, 2900000.0, 2350.0, 0.00001);
 }
 
-# Oak along the grain. Across it the values differ much.
+# White oak at 12 % moisture, clear, along the grain (USDA Wood Handbook). The yield strength is the crushing strength
+# in compression, and the ultimate one the modulus of rupture in bending. Across the grain the values differ much.
 fn dravya_material_wood_oak(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Oak", 12000000000.0, 0.35, 40000000.0, 60000000.0, 600.0, 0.000005);
+    return _dravya_material_put(m, "Oak", 12300000000.0, 0.369, 51300000.0, 105000000.0, 762.0, 0.0000049);
 }
 
-# Carbon fiber composite, unidirectional, about 60 % fiber of intermediate modulus, along the fibers. It is brittle: its
-# yield strength is the ultimate tensile strength.
+# Carbon fiber composite T300/5208, unidirectional, 70 % fiber, along the fibers (Tsai & Hahn 1978; Tsai 1984). It is
+# brittle: its yield strength is the ultimate tensile strength.
 fn dravya_material_carbon_fiber(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Carbon Fiber", 181000000000.0, 0.27, 1800000000.0, 1800000000.0, 1600.0,
-      -0.0000005);
+    return _dravya_material_put(m, "Carbon Fiber", 181000000000.0, 0.28, 1500000000.0, 1500000000.0, 1600.0,
+      0.00000002);
 }
 
-# Stainless steel 304, austenitic.
+# Stainless steel 304, annealed, typical values (Allegheny Ludlum; Poisson's ratio NBSIR 80-1627; the expansion is that
+# of 20 to 100 C).
 fn dravya_material_stainless_steel_304(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Stainless Steel 304", 193000000000.0, 0.29, 215000000.0, 505000000.0, 8000.0,
-      0.0000173);
+    return _dravya_material_put(m, "Stainless Steel 304", 200000000000.0, 0.29, 240000000.0, 620000000.0, 7900.0,
+      0.0000166);
 }
 
-# Gray cast iron (ASTM class 40), brittle in tension. 1.2.1 calls its yield strength the 0.2 % proof stress; the
-# number is also the class's least tensile strength, 40 ksi, and is to be checked (docs/development/sources.md).
+# Gray cast iron FG 300 in tension (IS 210:2009, Annex C), next to ASTM class 40. The yield strength is the 0.1 % proof
+# stress; the expansion is that of 20 to 200 C. In compression it holds about three times as much.
 fn dravya_material_cast_iron(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Gray Cast Iron", 130000000000.0, 0.26, 276000000.0, 293000000.0, 7200.0, 0.0000108);
+    return _dravya_material_put(m, "Gray Cast Iron", 135000000000.0, 0.26, 195000000.0, 300000000.0, 7250.0, 0.000011);
 }
 
-# Brass, free-cutting (C36000).
+# Brass C36000, free-cutting, annealed rod of 25 mm, temper O61, typical values (Copper Development Association). The
+# yield strength is that at 0.5 % extension; the expansion is that of 20 to 300 C; Poisson's ratio follows from the
+# sheet's two moduli. The half-hard temper H02 yields at about 310 MPa and breaks at about 400.
 fn dravya_material_brass(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "Brass C36000", 100000000000.0, 0.31, 140000000.0, 340000000.0, 8500.0, 0.0000205);
+    return _dravya_material_put(m, "Brass C36000", 96500000000.0, 0.32, 124000000.0, 338000000.0, 8500.0, 0.0000205);
 }
 
-# High-density polyethylene.
+# High-density polyethylene PE100 at 23 C, for a short load (SIMONA; Poisson's ratio PPI; the ultimate strength is the
+# stress at break of Qenos HDF193B). Under a lasting load it creeps, and is much less stiff.
 fn dravya_material_hdpe(m: *DravyaMaterial): i64 {
-    return _dravya_material_put(m, "HDPE", 1100000000.0, 0.42, 26000000.0, 33000000.0, 950.0, 0.00012);
+    return _dravya_material_put(m, "HDPE", 1100000000.0, 0.45, 23000000.0, 33000000.0, 960.0, 0.00018);
 }
 
 # Text -----------------------------------------------------------------------------------------------------------------
@@ -226,7 +245,7 @@ fn dravya_material_display(m: *DravyaMaterial, out: *DravyaBuf): i64 {
 # Properties over temperature ------------------------------------------------------------------------------------------
 
 # A material whose properties are known at some temperatures, in K, and lie on straight lines between them. Its memory
-# is its own: drop it.
+# is its own: drop it. The name is `name_len` bytes of UTF-8.
 struct DravyaTempMaterial { name; name_len; points: DravyaBuf; }
 
 # A point: a temperature, and the material there.
@@ -357,9 +376,11 @@ fn dravya_temp_material_drop(t: *DravyaTempMaterial): i64 {
     return DRAVYA_ERR_NONE;
 }
 
-# Makes `out` a copy of `t`, to be dropped. DRAVYA_ERR_OUT_OF_MEMORY leaves `out` as it was.
+# Makes `out` a copy of `t`, to be dropped; a table cloned onto itself stays as it is. DRAVYA_ERR_OUT_OF_MEMORY leaves
+# `out` as it was.
 #must_use
 fn dravya_temp_material_clone(t: *DravyaTempMaterial, out: *DravyaTempMaterial): i64 {
+    if (out == t) { return DRAVYA_ERR_NONE; }
     return _dravya_temp_new(out, t.name, t.name_len, t.points.ptr, _DRAVYA_POINT_SIZE, t.points.ptr + 8,
       _DRAVYA_POINT_SIZE, t.points.len, 0);
 }
@@ -440,13 +461,14 @@ fn _dravya_material_read(r: *DravyaJson, v, m: *DravyaMaterial): i64 {
     return _dravya_json_fields(r, v, 1, _dravya_material_shape(), 0, p + _DRAVYA_MATERIAL_CELLS);
 }
 
+# Appends the material as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_material_to_json(m: *DravyaMaterial, out: *DravyaBuf): i64 {
     var before = out.len;
     return _dravya_json_wrote(out, before, _dravya_material_put_json(m, out));
 }
 
-# The material read has a name of its own: drop it.
+# The material read has a name of its own: drop it. Its numbers are as written: dravya_material_new checks them.
 #must_use
 fn dravya_material_from_json(m: *DravyaMaterial, p, n, err: *DravyaError): i64 {
     var read: DravyaMaterial;
@@ -459,6 +481,7 @@ fn dravya_material_from_json(m: *DravyaMaterial, p, n, err: *DravyaError): i64 {
     return e;
 }
 
+# Appends the table as JSON to `out`: DRAVYA_ERR_NONE, or DRAVYA_ERR_OUT_OF_MEMORY with `out` as it was.
 #must_use
 fn dravya_temp_material_to_json(t: *DravyaTempMaterial, out: *DravyaBuf): i64 {
     var points: *DravyaBuf = _dravya_temp_points(t);

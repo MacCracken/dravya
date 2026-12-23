@@ -1,5 +1,117 @@
 # Changelog
 
+## [2.0.1] - 2026-12-23
+
+Every material value now has a source, and a P(-1) audit went through the whole library, its proofs and its release: 227
+confirmed findings, all repaired. See the [report](docs/audit/2026-12-23-audit.md).
+
+### Breaking
+- **composite** - `DravyaDegradationFactors { fiber, matrix }` is now `{ fiber_tension, fiber_compression, matrix_tension,
+  matrix_compression }`. Migration: a program that names the old fields does not compile; set both of each pair to the old
+  value, or take the new defaults ([guide](docs/guides/migration-from-rust.md#degradation-factors)). The old pair could not hold
+  what its source says.
+
+### Changed
+- **material** - all presets but steel have cited values for a named product; [both values of
+  each](docs/development/conflicts.md#material-values), [sources](docs/development/sources.md). Those that matter most:
+  - concrete: strengths 30 → 2.9 MPa. 30 MPa is the compressive strength of C30/37, and stood as its tensile strength.
+  - gray cast iron: yield strength 276 → 195 MPa. 276 MPa is the *tensile* strength that names ASTM class 40. The preset is now
+    FG 300 of IS 210.
+  - rubber: E 10 → 4.45 MPa, ν 0.49 → 0.4997, strength 15 → 26 MPa. Its bulk modulus goes from 0.17 to 2.5 GPa.
+  - oak: ultimate strength 60 → 105 MPa, density 600 → 762 kg/m³. Carbon fiber: strength 1800 → 1500 MPa, expansion -0.5e-6 →
+    0.02e-6 /K. Stainless steel 304: tensile strength 505, below the standard's minimum, → 620 MPa. Glass: 33 → 45 MPa.
+  - copper and titanium change again: copper E 120 → 117 GPa, ν 0.34 → 0.346, 220 → 221 MPa, 8960 → 8910 kg/m³, 17e-6 →
+    16.9e-6 /K; titanium ν 0.342 → 0.31.
+- **every function that gives a number** - a NaN in an argument that the formula takes gives a NaN, also where another
+  argument has a fallback of its own (was: the fallback). So `safety_factor` of no stress with a NaN strength: ∞ → NaN;
+  `strain_from_stress(0, NaN)`, `basquin_cycles(NaN, ..)`, `ki_center_crack_finite(.., NaN)`, `bone_safety_factor(.., NaN)`: 0
+  → NaN; `goodman_correction(.., NaN)`: ∞ → NaN; the stiffness and compliance matrices and a lamina's Q with a NaN constant:
+  zeros → NaNs; a NaN to the power 0: 1 → NaN. The few exceptions are in each function's comment and in [ADR
+  003](docs/adr/003-conflicts-with-1.2.1.md).
+- **a negative number to a whole power** - is a number and no longer a NaN: `basquin_cycles`, `basquin_cycles_reversals`,
+  `coffin_manson_transition_life` and `marin_surface_factor` with a coefficient or a strength below 0, as `basquin_cycles(1e8,
+  -1e9, -1)`: NaN → -10.
+- **logging** - no warning that names a fallback beside a NaN, which does not take it.
+- **composite** - `progressive_failure`: the factors are Tan's four, 0.07 and 0.14 on E1 and ν12, 0.2 and 0.4 on E2 and G12, for
+  tension and compression (was: 0.07 on E1, E2 and G12; 0.14 on E2 and G12). A failed fiber no longer weakens the matrix.
+- **fracture** - `ki_crack_at_hole` uses Schijve's fit, within 0.3 % of Rooke & Tweed's solution (was: Tada's, 1 % high to 2.1 %
+  low, documented as good to about 1 %).
+- **soorat** - `dravya_stress_field_from_json`, `dravya_deformation_from_json` and `dravya_damage_map_from_json` refuse lists
+  that do not fit the record's size, a spacing that is not above 0 and a negative damage, as the checking constructors do.
+  `dravya_deformation_try_new` refuses a negative count.
+
+### Fixed
+- **composite** - a laminate left with nothing but fibers in two directions, one of them at 90 degrees and the other up to
+  about 50 degrees from 0, but not at 0, could be reported as holding: `progressive_failure` said "converged, not collapsed",
+  and `laminate_ply_stresses` gave stresses of 0 (the rounding of cos(pi/2) taken for a stiffness → whether a laminate can
+  resist every strain is decided exactly, from its plies' constants and angles).
+- **composite** - a NaN or an infinite load, a NaN angle, thickness or modulus made `progressive_failure` say "converged" or
+  "collapsed" (→ neither). Hashin's indices were 0 for a NaN stress, and `hashin_is_failed` said no although another mode had
+  failed. An infinite strength made Hashin, Tsai-Hill and Tsai-Wu a NaN (∞/∞ → its terms are 0). A ply that failed in both
+  modes had E2 and G12 rounded twice. `laminate_ply_stresses` returns 1 and NaNs for a ply with a NaN or an infinite angle or
+  thickness (was: 0, as for a singular laminate). `tsai_wu_failure_index` and `tsai_wu_failure_index_custom` could be one unit
+  off.
+- **strain** - `true_strain` of an unchanged length was a tiny number, 1e-135 to 1e-116, and not 0 (a logarithm next to 1 →
+  exact quotient).
+- **fatigue** - `neuber_ramberg_osgood` and `ramberg_osgood_stress` were one unit off for elastic loads halfway between two
+  numbers (terms lost beside a larger one → cancelled exactly first). `miners_rule` could be one unit off, and gave -∞ or a
+  NaN for a static failure with negative cycles. `sn_interpolate` gave a NaN beside an infinite life.
+- **fracture** - `ki_center_crack_finite` gave a number for a negative length, and infinity for some subnormal widths.
+  `paris_law_life` was infinite for a NaN stress range, and 0 for exponents past 1e12. `k_from_j_integral` is 0 for J = 0 also
+  at |ν| = 1 or an infinite E, and `kic_from_energy_release` for a rate of 0 also at an infinite E (was: NaN).
+- **yield** - `drucker_prager_check` says no where an infinite stress leaves infinity less infinity (was: yes).
+- **constitutive** - `johnson_cook_flow_stress` was 0 for a NaN melting or room temperature, lost its digits next to the
+  melting point and for tiny or huge exponents, and gave 1e-108 where A + B ε^n is 0. The hardening models gave impossible
+  stresses when E + H + C is negative; now the trial stress, with a warning; where it is 0, they gave the trial stress for a
+  NaN yield strength too; now a NaN. An infinite strain against an infinite yield strength no longer yields.
+  `johnson_cook_flow_stress` leaves the temperature out for T_melt = T_room also with m ≤ 0 (was: 0 or -∞).
+  `neo_hookean_strain_energy` could be one unit off. Zeros and results that underflow keep their right sign.
+- **infinite arguments** - a number in place of a NaN where the formula has one: `ki_crack_at_hole` for an infinite radius
+  (that of a short crack, 3.355 σ √(πa)) or length, `poisson_from_youngs_shear` for an infinite G (-1), Miner's sum for
+  infinite cycles of an infinite life, the neo-Hookean stress and tangent at an infinite stretch, a kinematic hardening step
+  with an infinite C. And a NaN in place of 0 for an infinite ν in `k_from_j_integral` and `kic_from_energy_release`, as for
+  any other |ν| above 1, and in `johnson_cook_flow_stress` where T* is an infinity over another.
+- **stress**, **strain**, **thermal** - a deviator and `dravya_mechanical_strain` copied their shears, a -0 or another NaN
+  included.
+- **thermal** - `peak_thermal_stress` and `thermal_fatigue_damage` were 0 for a history with a NaN; now NaN. The damage was a
+  NaN for every negative coefficient; now ∞ where a life comes out below 0, as Miner's rule has it, a number where 1 / b is
+  whole and even, and a NaN only for the others. When ushma ran out of memory, the network was called invalid, and a transient
+  ended early without an error; now `DRAVYA_ERR_OUT_OF_MEMORY`. A network's node count could overflow the size of the result.
+- **material** - a clone of a material onto itself leaked its name, and of a table lost its memory.
+- **xreal** - a quotient or a root just above half the smallest number rounded to 0. Sums of 240 limbs or more could crash. A
+  full workspace could be taken for 0, or end a search at infinity.
+- **scripts/version-bump.sh** took any text for a version. The gate read the version as a pattern.
+
+### Security
+- **CI, release** - the toolchain's installer is fetched at one commit and its SHA-256 compared before it runs (was: whatever
+  stood on the main branch). Only the job that uploads the release holds a token that can write, and it runs nothing that was
+  downloaded but two actions, each pinned by its commit (was: the whole workflow).
+
+### Added
+- **tests** - 26,687 proved rows (were 21,022); a check for each of 1.2.1's 376 tests but four, which differ on purpose; 54 of
+  the 376 had none, or not all of one ([list](docs/audit/2026-12-23-rust-tests.md)); a suite for the edges that planted faults
+  went through; every allocation refused in turn; a third fuzz harness, for records and lists; edge values, infinities and
+  NaNs in it and in the one for numbers, which both count that no workspace is ever full.
+- **scripts/gates.sh** - fails for a public function without a comment or without a suite, for rows on disk that are not the
+  pinned ones, for a benchmark that does not compile, for a placeholder in the changelog, for a conflicts page that was
+  written from other rows, and says which targets it skipped. It builds the first suite alone: on a computer that never built
+  one, builds side by side ran into each other while they fetched ushma. `gen.py --pin` pins the rows; `--write` only writes
+  them.
+- **docs** - what the one error limit does not cover ([ADR 002](docs/adr/002-one-error-limit.md)), how a NaN is answered
+  ([ADR 003](docs/adr/003-conflicts-with-1.2.1.md)), units, argument order, fallbacks and `DravyaBuf` in the
+  [guide](docs/guides/getting-started.md).
+
+### Performance
+Least of 48 runs of each version, alternating, on a busy computer; both series of 24 agree on each
+([table](docs/benchmarks-rust-v-cyrius.md#200-against-201)).
+- `ramberg_osgood_strain`: 103 → 8.3 µs (−92 %); `ramberg_osgood_stress`: 614 → 50.1 µs (−92 %), and for
+  n = 20: 204 → 16.7 µs (−92 %); `neuber_ramberg_osgood`: 691 → 59.3 µs (−91 %). Whole
+  powers are products now, not a logarithm and an exponential.
+- `miners_rule_100`: 219 → 128 µs (−41 %); `paris_law_life`: 307 → 194 µs (−37 %); `progressive_failure_4ply`: 6,083 →
+  4,553 µs (−25 %); `basquin_cycles`: 104 → 94.1 µs (−10 %).
+- Slower: `temp_dependent_at_temperature`: 17.7 → 21.3 µs (+20 %); `j2`: 3.4 → 4.1 µs (+18 %); `deviatoric`: 7.3 → 8.6 µs
+  (+18 %); `bilinear_hardening`: 6.6 → 7.6 µs (+15 %); `extract_turning_points_1000`: 16.6 → 18.0 µs (+9 %).
+
 ## [2.0.0] - 2026-12-22
 
 dravya is now a Cyrius library: a port of the Rust crate 1.2.1 with all of its features. Its results are the accurate ones, and
@@ -32,8 +144,8 @@ not 1.2.1's where the two differ.
   `johnson_cook_flow_stress`, which gave ordinary numbers for some.
 
 ### Fixed
-- **yield**, **constitutive** - `tresca_check` and `elastic_perfectly_plastic` said "no" exactly at yield (rounding on the way
-  → exact comparison).
+- **yield**, **constitutive** - `tresca_check` said "no" exactly at yield, and `elastic_perfectly_plastic` just past it (rounding
+  on the way → exact comparison).
 - **stress** - principal stresses of a bar in tension were not 0 across it (trigonometric solution → exact roots).
 - **constitutive** - `neo_hookean_strain_energy` left out the volume when D1 < 1e-12, which made the energy of a stiff solid
   negative. `orthotropic_stiffness_matrix` gave a matrix for constants that no material can have; now zeros, with a warning.

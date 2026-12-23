@@ -252,10 +252,15 @@ def exp(x):
 
 
 def power(x, y):
-    """x^y for x > 0 (or 0 to a positive power). A rational power that is itself rational comes out exact."""
+    """x^y for x > 0, for 0 to a positive power, and for x < 0 to a whole one. A rational power that is itself rational
+    comes out exact."""
     x, y = Real.of(x), Real.of(y)
-    if y.exact() and y.lo.denominator == 1 and abs(y.lo) <= 64:
-        return x ** int(y.lo)
+    if y.exact() and y.lo.denominator == 1:
+        if abs(y.lo) <= 64:
+            return x ** int(y.lo)
+        if x.hi < 0:
+            r = power(-x, y)
+            return -r if y.lo.numerator & 1 else r
     if x.exact() and x.lo == 0:
         if y.sign() <= 0:
             raise ZeroDivisionError

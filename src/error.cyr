@@ -7,7 +7,7 @@
 
 enum DravyaErrorCode {
     DRAVYA_ERR_NONE = 0;
-    # A material property is out of its domain.
+    # A table of materials without a point, or a thermal network that ushma refuses.
     DRAVYA_ERR_INVALID_MATERIAL = 1;
     # A stress is not usable. No function of this version returns it; nor did 1.2.1's.
     DRAVYA_ERR_INVALID_STRESS = 2;

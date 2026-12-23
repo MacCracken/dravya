@@ -29,14 +29,15 @@ thermal.cyr       the bridge to ushma's grids and networks: a bundle of its own
 ## How a result is made
 
 1. A function takes binary64 numbers and opens a workspace, an array on its own frame.
-2. It writes its formula with `_drx_*` operations. Sums and products are exact; quotients, roots and transcendental functions
-   carry at least 384 bits.
+2. It writes its formula with `_drx_*` operations. Sums and products are exact; quotients, roots to the fourth and whole
+   powers to the 64th are exact where the result is a short number; everything else carries at least 330 bits.
 3. `_drx_out` or `_drx_quot` rounds once. That is the only rounding.
 
 So a formula must be written **whole**: a function that calls a public one and goes on computing with its result would round
 twice. Shared parts are private functions that return a number of the workspace.
 
-No allocation, no global state, no failure path: a full workspace gives NaN and never writes past its end.
+No allocation, no global state, no failure path: a full workspace gives NaN and never writes past its end. The fuzz harnesses
+for numbers and for records count that this never happens.
 
 ## How it is proved
 
