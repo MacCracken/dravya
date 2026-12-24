@@ -75,4 +75,22 @@ the two columns here can be compared. Each is the least of 48 runs, 24 on each o
 The Ramberg-Osgood functions and Neuber's rule are faster because whole powers are products now, not a logarithm and an
 exponential. The other 21 benches moved by 6 % or less, but for `hookes_law`, a single product: 18 ns, was 14.
 
+## 2.1.0
+
+Taken on 2026-12-23 with 5 to 8 other processes busy, the two versions in turn, each figure the least of 12 runs on one core. The 36
+benches above moved by -5.6 to +3.3 % against 2.0.1, which is noise. New functions, which 1.2.1 does not have, in ns per call:
+
+| Bench | First core | Second core |
+|---|---:|---:|
+| `bridge/bone_strength_at_rate` | 57,149 | 57,204 |
+| `bridge/contact_modulus` | 2,940 | 2,954 |
+| `bridge/hertz_contact_radius` | 58,180 | 57,921 |
+| `bridge/hertz_peak_pressure` | 61,489 | 62,090 |
+| `bridge/hertz_impact_force` | 57,578 | 57,732 |
+| `bridge/mixture_hill_3` | 10,028 | 10,119 |
+| `bridge/mixture_hashin_shtrikman_3` | 40,046 | 39,849 |
+| `material/temp_thermal_strain` | 3,213 | 3,209 |
+
+A cube root, a fifth root and a power of 0.06 cost most: each is a logarithm and an exponential to 335 bits.
+
 1.2.1's own record is `rust-old/bench-history.csv`.

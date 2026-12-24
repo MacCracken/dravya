@@ -188,6 +188,99 @@ fn signals(rounds): i64 {
     return 0;
 }
 
+# Random mixtures of up to `most_parts` parts, 300 at the most: the averages and the bounds of their moduli stand in
+# their order, which rounding once keeps.
+fn mixtures(rounds, most_parts): i64 {
+    var f: i64[300];
+    var k: i64[300];
+    var g: i64[300];
+    var out: i64[5];
+    var bounds: f64[4];
+    var round = 0;
+    while (round < rounds) {
+        var n = 1 + below(most_parts);
+        var some = 0;
+        var i = 0;
+        while (i < n) {
+            f[i] = finite() & 0x7FFFFFFFFFFFFFFF;
+            k[i] = finite() & 0x7FFFFFFFFFFFFFFF;
+            g[i] = finite() & 0x7FFFFFFFFFFFFFFF;
+            if (f[i] != 0) { some = 1; }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 5) { out[i] = FENCE; i = i + 1; }
+        var code = dravya_mixture_hashin_shtrikman(&f, &k, &g, n, &out, 0);
+        want((code == DRAVYA_ERR_NONE) == some, "a wrong code", "mixture_hashin_shtrikman");
+        want(out[4] == FENCE, "a write past the end", "mixture_hashin_shtrikman");
+        want((out[0] == FENCE) == (some == 0), "a write on a refusal, or none", "mixture_hashin_shtrikman");
+        if (some == 1) {
+            memcpy(&bounds, &out, 32);
+            i = 0;
+            while (i < 2) {
+                var m = &k;
+                if (i == 1) { m = &g; }
+                var least: f64 = dravya_mixture_reuss(&f, m, n);
+                var mean: f64 = dravya_mixture_hill(&f, m, n);
+                var most: f64 = dravya_mixture_voigt(&f, m, n);
+                var low: f64 = bounds[2 * i];
+                var high: f64 = bounds[2 * i + 1];
+                want(least <= mean && mean <= most, "out of order", "mixture_hill");
+                want(least <= low && low <= high && high <= most, "out of order", "mixture_hashin_shtrikman");
+                i = i + 1;
+            }
+        }
+        # A number that is none, or one too great, or one below 0.
+        i = below(n);
+        k[i] = 0x7FF0000000000001 ^ (roll() & 0x800FFFFFFFFFFFFF);
+        var x: f64 = dravya_mixture_reuss(&f, &k, n);
+        want(is_nan(load64(&x)) == 0 || load64(&x) == _DRX_NAN_BITS, "another NaN", "mixture_reuss");
+        k[i] = finite() | (1 << 63);
+        code = dravya_mixture_hashin_shtrikman(&f, &k, &g, n, &out, 0);
+        want(code == DRAVYA_ERR_INVALID_PARAMETER || k[i] == 1 << 63 || some == 0, "taken", "a modulus below 0");
+        round = round + 1;
+    }
+    return 0;
+}
+
+# A table of random points: its strain and its material are numbers at every temperature that is one.
+fn tables(rounds): i64 {
+    var temps: i64[6];
+    var solids: i64[6 * 16];
+    var err: DravyaError;
+    var made = 0;
+    var round = 0;
+    while (round < rounds) {
+        var t: DravyaTempMaterial;
+        var m: DravyaMaterial;
+        var n = 1 + below(6);
+        var i = 0;
+        while (i < n) {
+            var p: *DravyaMaterial = &solids + i * sizeof(DravyaMaterial);
+            dravya_material_steel(p);
+            p.thermal_expansion = finite();
+            temps[i] = finite();
+            i = i + 1;
+        }
+        if (dravya_temp_material_new(&t, "table", &temps, &solids, n, &err) == DRAVYA_ERR_NONE) {
+            made = made + 1;
+            var at: f64 = finite();
+            var free: f64 = finite();
+            var datum: f64 = finite();
+            if (below(3) == 0) { at = temps[below(n)]; }
+            if (below(3) == 0) { free = datum; }
+            var x: f64 = dravya_temp_thermal_strain(&t, at, free, datum);
+            want(is_nan(load64(&x)) == 0, "NaN from numbers", "temp_thermal_strain");
+            var e = dravya_temp_material_at(&t, at, &m);
+            want(e == DRAVYA_ERR_NONE && m.thermal_expansion == m.thermal_expansion, "no material", "temp_material_at");
+            dravya_temp_material_drop(&t);
+        }
+        round = round + 1;
+    }
+    want(made > rounds / 4, "hardly a table is taken", "temp_material_new");
+    return 0;
+}
+
 fn main() {
     alloc_init();
     number("hookes_law", &dravya_hookes_law, 2, 0);
@@ -254,12 +347,18 @@ fn main() {
     number("j_integral_mode_i", &dravya_j_integral_mode_i, 3, 0);
     number("bone_density_to_youngs_modulus", &dravya_bone_density_to_youngs_modulus, 1, 0);
     number("bone_density_to_yield_strength", &dravya_bone_density_to_yield_strength, 1, 0);
+    number("bone_youngs_modulus_at_rate", &dravya_bone_youngs_modulus_at_rate, 2, 0);
+    number("bone_strength_at_rate", &dravya_bone_strength_at_rate, 2, 0);
     number("muscle_force_to_tendon_stress", &dravya_muscle_force_to_tendon_stress, 2, 0);
     number("tendon_strain_to_force", &dravya_tendon_strain_to_force, 3, 0);
     number("bone_safety_factor", &dravya_bone_safety_factor, 2, 0);
     number("impact_to_fracture_volume", &dravya_impact_to_fracture_volume, 2, 0);
     number("collision_to_contact_stress", &dravya_collision_to_contact_stress, 2, 0);
     number("velocity_to_strain_rate", &dravya_velocity_to_strain_rate, 2, 0);
+    number("contact_modulus", &dravya_contact_modulus, 4, 0);
+    number("hertz_contact_radius", &dravya_hertz_contact_radius, 3, 0);
+    number("hertz_peak_pressure", &dravya_hertz_peak_pressure, 3, 0);
+    number("hertz_impact_force", &dravya_hertz_impact_force, 4, 0);
     number("temperature_to_thermal_strain", &dravya_temperature_to_thermal_strain, 2, 0);
     number("thermal_gradient_to_stress", &dravya_thermal_gradient_to_stress, 4, 0);
     number("e_field_to_piezo_stress", &dravya_e_field_to_piezo_stress, 2, 0);
@@ -283,6 +382,9 @@ fn main() {
     array_of("stress_principal_stresses", &dravya_stress_principal_stresses, 6, 0, 3, 300);
     laminate(100);
     signals(2000);
+    mixtures(1500, 20);
+    mixtures(60, 300);
+    tables(3000);
     want(_drx_full_count == 0, "was full", "a workspace");
     if (bad > 0) {
         print_num(bad);

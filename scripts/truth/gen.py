@@ -19,7 +19,7 @@ sys.path.insert(0, HERE)
 import base
 import exact
 
-MODULES = ["kernel", "solids", "metals", "laminates", "thermal", "register"]
+MODULES = ["kernel", "solids", "metals", "laminates", "thermal", "bridges", "register"]
 GOLDEN = os.path.join(HERE, "..", "..", "tests", "golden")
 
 

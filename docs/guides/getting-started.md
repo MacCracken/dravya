@@ -10,7 +10,7 @@ dce = true
 
 [deps.dravya]
 git = "https://github.com/MacCracken/dravya.git"
-tag = "2.0.1"
+tag = "2.1.0"
 modules = ["dist/dravya.cyr"]
 ```
 
@@ -30,7 +30,7 @@ modules = ["dist/dravya.cyr"]
   `dravya_error_init` first if you may look at it after a success.
 - Five functions may have no answer: `dravya_abd_inverse`, `dravya_laminate_ply_stresses`, `dravya_sn_interpolate`,
   `dravya_deformation_deformed_position` and `dravya_time_to_yield`. They return 1 and put it at `out`, or 0 and leave `out`
-  as it was. `dravya_find_thermal_yield_1d` returns a node, or -1.
+  as it was. `dravya_find_thermal_yield_1d` and its `_with` forms return a node, or -1.
 - Input that makes no sense, such as a beam without a section, gives a fallback that the function's comment names: usually
   0.0, zeros in a matrix, or infinity. A 0.0 can be a true result as well, so check the divisor yourself, or call the
   `dravya_try_*` form where there is one. Most functions also log a warning then, if the program is built with `-D
@@ -73,6 +73,31 @@ fn main() {
 ```
 
 [`docs/examples/basic.cyr`](../examples/basic.cyr) is a longer one.
+
+## Beside other libraries
+
+`src/bridge.cyr` takes plain numbers, so dravya cannot see what they are. What is easily mistaken:
+
+- **Densities are in kg/m³**, bone's too. Bone in papers, and materials in some libraries (steel as 7.8), are in g/cm³: times
+  1000.
+- **An impulse is no force.** A physics engine gives N s. For something that rests, its impulse over the time step is the force
+  to give to `dravya_hertz_contact_radius` and `dravya_hertz_peak_pressure`. For something that hits, that quotient depends on
+  the step: take `dravya_hertz_impact_force`, with the speed *before* the collision and the reduced mass.
+
+```cyrius
+# A steel ball of 0.5 kg and 25 mm radius meets a fixed aluminum plate at 0.001 m/s.
+var e: f64 = dravya_contact_modulus(ball.youngs_modulus, ball.poisson_ratio, plate.youngs_modulus, plate.poisson_ratio);
+var force: f64 = dravya_hertz_impact_force(0.5, 0.001, 0.025, e);
+var peak: f64 = dravya_hertz_peak_pressure(force, 0.025, e);      # yields inside from about 1.6 times the yield strength on
+```
+
+- **How a body is held decides its thermal stress.** `dravya_stress_from_thermal_grid_1d` holds it in all directions, and
+  `dravya_find_thermal_yield_1d` in a plane, as 1.2.1 has them. To have both agree, use the `_with` forms and give each the same
+  constraint. A body that is free to grow is held in no way: its stress comes from how unevenly it is warm, and can be greater. `dravya_thermal_gradient_to_stress` is a scale for a held bar, without ushma.
+- **A table's expansion counts from a temperature of its own**, the `datum` of `dravya_temp_thermal_strain`: 20 °C (293.15 K) in
+  most handbooks. The temperature at which the part has no stress is another one, the `reference`.
+- **Friction angles are in radians** in `dravya_drucker_prager_from_mohr_coulomb`.
+- **Mixtures**: average K and G, not E and ν, and then convert. Shares are of the volume, not of the weight.
 
 ## Work on dravya
 

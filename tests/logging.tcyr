@@ -123,6 +123,40 @@ fn warnings() {
     x = dravya_ramberg_osgood_strain(1.0, -1.0, 5.0, 0.0);
     assert_streq(&seen_text,
       "dravya::constitutive: ramberg_osgood_strain: non-positive K=-1, elastic strain only", "also without a stress");
+    forget();
+    x = dravya_contact_modulus(2.0, 1.0, 5.0, 1.0);
+    assert_streq(&seen_text, "dravya::bridge: contact_modulus: division by 0, returning 0.0", "nothing to divide by");
+    forget();
+    x = dravya_contact_modulus(_drx_from_bits(_DRX_INF_BITS), 0.3, 5.0, 1.0);
+    assert_eq(seen, 1, "beside a rigid body too");
+    assert_streq(&seen_text, "dravya::bridge: contact_modulus: division by 0, returning 0.0", "in the same words");
+    forget();
+    x = dravya_contact_modulus(5.0, 1.0, _drx_from_bits(_DRX_INF_BITS), 0.3);
+    assert_eq(seen, 1, "whichever body it is");
+    assert_streq(&seen_text, "dravya::bridge: contact_modulus: division by 0, returning 0.0", "again in these words");
+    forget();
+    var metal: DravyaMaterial;
+    var steels: DravyaTempMaterial;
+    var warm: f64[1];
+    warm[0] = 300.0;
+    dravya_material_steel(&metal);
+    assert_eq(dravya_temp_material_new(&steels, "Steel", &warm, &metal, 1, 0), DRAVYA_ERR_NONE, "a table");
+    dravya_temp_material_at(&steels, _drx_from_bits(_DRX_NAN_BITS), &metal);
+    assert_streq(&seen_text, "dravya::material: temp_material_at: NaN temperature, taking the highest",
+      "a table without a temperature");
+    dravya_temp_material_drop(&steels);
+    forget();
+    var shares: f64[2];
+    var moduli: f64[2];
+    shares[0] = 0.5;
+    shares[1] = 0.5;
+    moduli[0] = 2.0;
+    moduli[1] = -1.5;
+    x = dravya_mixture_hill(&shares, &moduli, 2);
+    assert_eq(seen, 1, "a mixture's warning comes once");
+    assert_streq(&seen_text, "dravya::bridge: mixture: invalid entry (0.5, -1.5), returning 0.0",
+      "with the share and the modulus");
+    forget();
     # A text that says "returning 0.0" would be wrong beside a NaN.
     forget();
     var nan: f64 = 0x7FF8000000000000;
@@ -157,7 +191,16 @@ fn warnings() {
     numbers = numbers + (x == x);
     dravya_neo_hookean_from_elastic(&rubber, nan, 0.7);
     numbers = numbers + (rubber.d1 == rubber.d1);
-    assert_eq(numbers, 0, "twelve NaNs in place of a fallback");
+    moduli[0] = nan;
+    x = dravya_mixture_voigt(&shares, &moduli, 2);
+    numbers = numbers + (x == x);
+    x = dravya_contact_modulus(0.0, nan, 0.0, 0.3);
+    numbers = numbers + (x == x);
+    x = dravya_contact_modulus(_drx_from_bits(_DRX_INF_BITS), nan, 3.0, 1.0);
+    numbers = numbers + (x == x);
+    x = dravya_contact_modulus(3.0, 1.0, _drx_from_bits(_DRX_INF_BITS), nan);
+    numbers = numbers + (x == x);
+    assert_eq(numbers, 0, "sixteen NaNs in place of a fallback");
     assert_eq(seen, 0, "... and no warning that names one");
     dravya_stress_from_strain_3d(&m, &_no_strain, &stress);
     assert_eq(seen, 1, "without a NaN it is there");

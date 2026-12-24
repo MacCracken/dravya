@@ -25,8 +25,16 @@ says what became of each part.
 - **Composites**: laminate theory, ply stresses, maximum stress and strain, Tsai-Hill, Tsai-Wu, Hashin, progressive failure
 - **Fracture**: stress intensity in modes I, II and III, toughness, J, Paris
 - **Fatigue**: Basquin, Miner, Goodman, Gerber, Soderberg, Marin, Coffin-Manson, Neuber, ASTM E1049 rainflow counting
-- **Bridges**: plain-number conversions for sharira, impetus, ushma, bijli and khanij; fields for soorat to draw
-- **Thermal stress**, on [ushma](https://github.com/MacCracken/ushma)'s grids and networks: a bundle of its own
+- **Bridges**, plain numbers from and to its neighbours:
+  - bone and tendon (sharira): stiffness and strength from density, also at a rate of strain
+  - collisions (impetus): Hertz's contact and the force of an elastic impact
+  - heat (ushma): free strain, also from a table over temperature
+  - fields (bijli): piezoelectric stress, magnetostrictive strain
+  - rock (khanij): density and stiffness of a mixture of minerals: the bounds of Voigt, Reuss and Hashin-Shtrikman, and
+    Hill's average
+  - fields for soorat to draw
+- **Thermal stress**, on [ushma](https://github.com/MacCracken/ushma)'s grids and networks, under a constraint that you choose: a
+  bundle of its own
 
 ## Quick start
 
@@ -47,8 +55,9 @@ fmt_float(dravya_safety_factor(&s, steel.yield_strength), 2);        # 1.25
 
 ## Consumers
 
-impetus (collision materials), soorat (rendering from physical properties), kiran/joshua (destructible environments), ushma
-(thermal expansion), sharira (biomechanics).
+Meant for impetus (collision materials), soorat (pictures of stress and deformation), kiran/joshua (destructible
+environments), ushma (thermal expansion), sharira (biomechanics), bijli (fields in solids) and khanij (rocks). Which of them use
+it today is in [state.md](docs/development/state.md#consumers).
 
 ## License
 

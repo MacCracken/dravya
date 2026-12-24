@@ -142,7 +142,7 @@ def by_function(parts):
                      + ", ".join(f"{count[k]} {k}" for k, _ in KINDS if count[k]) + f" | {most} |\n")
     rows = sum(total.values())
     pins = hashlib.sha256(open(os.path.join(ROOT, "scripts", "truth", "digests.txt"), "rb").read()).hexdigest()
-    yield (f"{rows} rows of {len(table)} functions, those that `scripts/truth/digests.txt` pins (`{pins[:16]}`); 1.2.1 gives the exact result in {total[None]} of them. The rows are chosen to be "
+    yield (f"{rows} rows of {len(table)} functions, those that `scripts/truth/digests.txt` pins (`{pins[:16]}`) but for `bridges`, whose functions 1.2.1 does not have; 1.2.1 gives the exact result in {total[None]} of them. The rows are chosen to be "
            "hard as well as everyday, so the shares say nothing about everyday use.\n\n| Kind | Rows | What 1.2.1 gives |\n|---|---|---|\n")
     for k, what in KINDS:
         yield f"| {k} | {total[k]} | {what} |\n"

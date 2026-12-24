@@ -19,7 +19,7 @@ material.cyr      13 materials, and tables over temperature
 constitutive.cyr  stiffness, plasticity, Johnson-Cook, neo-Hookean, orthotropic solids
 fatigue.cyr       Basquin, Miner, mean stress, Marin, Coffin-Manson, Neuber, rainflow
 fracture.cyr      stress intensity, toughness, J, Paris
-bridge.cyr        plain-number bridges to sharira, impetus, ushma, bijli and khanij
+bridge.cyr        plain-number bridges: bone, collisions, heat, fields, mixtures of minerals
 composite.cyr     laminas, laminate theory, failure criteria, progressive failure
 soorat.cyr        fields for soorat to draw
 
@@ -48,12 +48,18 @@ tests/*.tcyr     each row, to the bit, on x86_64, aarch64 and Windows
 ```
 
 The rows are generated into `tests/golden/`, which is not committed; `scripts/truth/digests.txt`, which is, pins them.
-`scripts/conflicts/` replays the same rows through the Rust crate and writes [conflicts.md](../development/conflicts.md).
+`scripts/conflicts/` replays the same rows through the Rust crate, but for those of functions that it does not have, and writes
+[conflicts.md](../development/conflicts.md).
 
 ## Consumers
 
-- **impetus**: collision materials, wave speeds
-- **soorat**: rendering from physical properties
+- **impetus**: collision materials, the force and the pressure of an impact
+- **soorat**: stress fields, deformed shapes and damage to draw
 - **kiran/joshua**: destructible environments
-- **ushma**: thermal expansion
+- **ushma**: thermal expansion; its grids and networks give thermal stress
 - **sharira**: bone and tendon
+- **bijli**: strain and stress from fields
+- **khanij**: stiffness and density of rock from its minerals
+
+What each side does is in [ADR 004](../adr/004-who-owns-a-bridge.md); who uses dravya today, in
+[state.md](../development/state.md#consumers).

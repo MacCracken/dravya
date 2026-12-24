@@ -87,7 +87,8 @@ fn dravya_drucker_prager_check(s: *DravyaStress, alpha: f64, k: f64): i64 {
 }
 
 # Drucker-Prager's alpha and k from Mohr-Coulomb's friction angle, in radians, and cohesion: the cone through the outer
-# corners, which matches triaxial compression.
+# corners, which matches triaxial compression. Other compressions it takes for stronger than Mohr-Coulomb does, the more
+# so the greater the angle: from sin(angle) = 0.6 (36.87 degrees) on, pressing equally from two sides never yields.
 #must_use
 fn dravya_drucker_prager_from_mohr_coulomb(friction_angle: f64, cohesion: f64): (f64, f64) {
     var w: i64[_DRX_SPACE];

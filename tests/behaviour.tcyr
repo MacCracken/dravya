@@ -213,6 +213,29 @@ fn tables(): i64 {
     dravya_material_drop(&m);
     dravya_temp_material_drop(&c);
 
+    # The name is the colder point's between two, and a point's own on it: of two at the highest temperature the last's.
+    var three: i64[27];
+    var path: f64[3];
+    path[0] = 300.0;
+    path[1] = 500.0;
+    path[2] = 700.0;
+    dravya_material_steel(&three);
+    dravya_material_aluminum(&three + 72);
+    dravya_material_copper(&three + 144);
+    assert_eq(dravya_temp_material_new(&t, "Three", &path, &three, 3, &err), DRAVYA_ERR_NONE, "three metals");
+    dravya_temp_material_at(&t, 400.0, &m);
+    assert_eq(streq(m.name, "Steel"), 1, "between two the colder one's name");
+    dravya_temp_material_at(&t, 500.0, &m);
+    assert_eq(streq(m.name, "Aluminum 6061-T6"), 1, "at a point its own");
+    dravya_temp_material_at(&t, 900.0, &m);
+    assert_eq(streq(m.name, "Copper"), 1, "past the last its own");
+    dravya_temp_material_drop(&t);
+    path[2] = 500.0;
+    assert_eq(dravya_temp_material_new(&t, "Three", &path, &three, 3, &err), DRAVYA_ERR_NONE, "two at the top");
+    dravya_temp_material_at(&t, 500.0, &m);
+    assert_eq(streq(m.name, "Copper"), 1, "the last of them");
+    dravya_temp_material_drop(&t);
+
     assert_eq(dravya_temp_material_new(&t, "Twice", &temps, &mats, 3, &err), DRAVYA_ERR_NONE,
       "a temperature given twice");
     dravya_temp_material_drop(&t);

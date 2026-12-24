@@ -7,6 +7,10 @@
 # from JSON. The name of a ready material, or of one from dravya_material_new, is borrowed, and has to outlive it.
 # (Rust's `Cow<'static, str>`.) A function that makes a material takes `out` to hold nothing, but for a clone in place:
 # drop one that owns its name first.
+#
+# A brittle solid, such as a rock, does not yield, and is far stronger in compression than in tension: give its tensile
+# strength as both, as the ready glass and concrete have it. The ultimate strength may not be below the yield strength,
+# so a compressive strength does not fit in the record.
 struct DravyaMaterial {
     name; name_len; name_owned; youngs_modulus: f64; poisson_ratio: f64; yield_strength: f64;
     ultimate_tensile_strength: f64; density: f64; thermal_expansion: f64;
@@ -246,6 +250,10 @@ fn dravya_material_display(m: *DravyaMaterial, out: *DravyaBuf): i64 {
 
 # A material whose properties are known at some temperatures, in K, and lie on straight lines between them. Its memory
 # is its own: drop it. The name is `name_len` bytes of UTF-8.
+#
+# The expansion at a point is the mean coefficient from one temperature, the same for the whole table, to the point's:
+# that is what handbooks print. dravya_temp_thermal_strain asks for that temperature. A slope of the length at the
+# point, the instantaneous coefficient, is another number, and has to be turned into the mean first.
 struct DravyaTempMaterial { name; name_len; points: DravyaBuf; }
 
 # A point: a temperature, and the material there.
@@ -391,41 +399,83 @@ fn dravya_temp_material_range(t: *DravyaTempMaterial): (f64, f64) {
     return (_dravya_temp_at(t, 0), _dravya_temp_at(t, t.points.len - 1));
 }
 
+# The two points around a temperature that is not a NaN, by number: one point twice when it is that point's own, or
+# outside the table, where the nearest counts.
+#must_use
+fn _dravya_temp_around(t: *DravyaTempMaterial, temperature: f64): (i64, i64) {
+    var last = t.points.len - 1;
+    var hi = 0;
+    while (hi < last && _dravya_temp_at(t, hi) < temperature) { hi = hi + 1; }
+    if (hi > 0 && temperature >= _dravya_temp_at(t, last)) { hi = last; }
+    if (hi > 0 && _dravya_temp_at(t, hi) > temperature) { return (hi - 1, hi); }
+    return (hi, hi);
+}
+
 # The material at a temperature, into `out`: on the line between the two points around it, or the nearest point outside
 # the table. A NaN takes the hottest point, with a warning. The name is that point's, or the colder one's, and stays the
 # table's: clone the material if it is to outlive that.
 fn dravya_temp_material_at(t: *DravyaTempMaterial, temperature: f64, out: *DravyaMaterial): i64 {
     var cells = out;
-    var last = t.points.len - 1;
     if (temperature != temperature) {
         _dravya_warn("material: temp_material_at: NaN temperature, taking the highest", 0.0, 0.0);
-        temperature = _dravya_temp_at(t, last);
+        temperature = _dravya_temp_at(t, t.points.len - 1);
     }
-    var hi = 0;
-    while (hi < last && _dravya_temp_at(t, hi) < temperature) { hi = hi + 1; }
-    if (hi > 0 && temperature >= _dravya_temp_at(t, last)) { hi = last; }
-    var lo = hi;
-    if (hi > 0 && _dravya_temp_at(t, hi) > temperature) { lo = hi - 1; }
+    var lo, hi = _dravya_temp_around(t, temperature);
     memcpy(out, _dravya_temp_material(t, lo), _DRAVYA_MATERIAL_SIZE);
     out.name_owned = 0;
     if (lo == hi) { return DRAVYA_ERR_NONE; }
     var k = _DRAVYA_MATERIAL_CELLS;
     while (k < _DRAVYA_MATERIAL_SIZE) {
-        var x: f64 = load64(_dravya_temp_material(t, lo) + k);
-        var y: f64 = load64(_dravya_temp_material(t, hi) + k);
-        x = _dravya_between(_dravya_temp_at(t, lo), x, _dravya_temp_at(t, hi), y, temperature);
+        var w: i64[_DRX_SPACE];
+        _drx_open(&w, _DRX_SPACE);
+        var n, d = _dravya_temp_line(&w, t, lo, hi, k, temperature);
+        var x: f64 = _drx_quot(&w, n, d);
         store64(cells + k, load64(&x));
         k = k + 8;
     }
     return DRAVYA_ERR_NONE;
 }
 
-# The value at t of the line through (t0, x) and (t1, y): (x (t1 - t) + y (t - t0)) / (t1 - t0).
-fn _dravya_between(t0: f64, x: f64, t1: f64, y: f64, t: f64): f64 {
+# The number `cell` bytes into the material at a temperature between the points `lo` and `hi`, as a quotient n / d with
+# d > 0: the line through (t0, x) and (t1, y) is (x (t1 - t) + y (t - t0)) / (t1 - t0). d is the same for every cell.
+fn _dravya_temp_line(w, t: *DravyaTempMaterial, lo, hi, cell, temperature: f64): (i64, i64) {
+    var x: f64 = load64(_dravya_temp_material(t, lo) + cell);
+    if (lo == hi) { return (_drx_f(w, x), _drx_i(w, 1)); }
+    var y: f64 = load64(_dravya_temp_material(t, hi) + cell);
+    var t0: f64 = _dravya_temp_at(t, lo);
+    var t1: f64 = _dravya_temp_at(t, hi);
+    var n = _drx_add(w, _drx_mulf(w, _drx_gap(w, t1, temperature), x), _drx_mulf(w, _drx_gap(w, temperature, t0), y));
+    return (n, _drx_gap(w, t1, t0));
+}
+
+# The free thermal strain at `temperature` of a body that has none at `reference`, from a table whose expansion is a
+# mean coefficient counted from the temperature `datum` on, as handbooks print it, mostly from 20 C: alpha(T) (T -
+# datum) - alpha(reference) (reference - datum). All three are in K. Where `reference` is the datum that is alpha(T) (T
+# - reference); elsewhere it is not, and the shorter formula can be far off: by 16 % for a structural steel that is
+# free of stress at 600 C and cools to 20 C. The strain counts on the length at the datum. The lines of the table are
+# taken as they are, and the nearest point outside of it. A NaN temperature gives a NaN, unlike
+# dravya_temp_material_at. (Abaqus Materials Guide, Thermal Expansion; code_aster R4.08.01, Eq. 5.)
+#must_use
+fn dravya_temp_thermal_strain(t: *DravyaTempMaterial, temperature: f64, reference: f64, datum: f64): f64 {
+    if (temperature != temperature || reference != reference || datum != datum) {
+        return _drx_from_bits(_DRX_NAN_BITS);
+    }
     var w: i64[_DRX_SPACE];
     _drx_open(&w, _DRX_SPACE);
-    var n = _drx_add(&w, _drx_mulf(&w, _drx_gap(&w, t1, t), x), _drx_mulf(&w, _drx_gap(&w, t, t0), y));
-    return _drx_quot(&w, n, _drx_gap(&w, t1, t0));
+    var n, d = _dravya_temp_grown(&w, t, temperature, reference, datum);
+    return _drx_quot(&w, n, d);
+}
+
+# That strain as a quotient n / d with d > 0, for temperatures that are not NaNs.
+fn _dravya_temp_grown(w, t: *DravyaTempMaterial, temperature: f64, reference: f64, datum: f64): (i64, i64) {
+    var cell = offsetof(DravyaMaterial, thermal_expansion);
+    var lo, hi = _dravya_temp_around(t, temperature);
+    var a, da = _dravya_temp_line(w, t, lo, hi, cell, temperature);
+    var from, to = _dravya_temp_around(t, reference);
+    var b, db = _dravya_temp_line(w, t, from, to, cell, reference);
+    var here = _drx_mul(w, _drx_mul(w, a, _drx_gap(w, temperature, datum)), db);
+    var there = _drx_mul(w, _drx_mul(w, b, _drx_gap(w, reference, datum)), da);
+    return (_drx_sub(w, here, there), _drx_mul(w, da, db));
 }
 
 # JSON -----------------------------------------------------------------------------------------------------------------

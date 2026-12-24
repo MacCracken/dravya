@@ -153,5 +153,34 @@ could not be opened itself; the Copper Development Association's sheet for the s
 | Constants | Source | Checked against |
 |---|---|---|
 | Modulus 3790 ρ³ MPa at 1/s | Carter & Hayes 1977, Eq. 5 | [the paper](https://www.jbjs.org/reader.php?rsuite_id=400151&type=pdf&name=954.pdf) |
+| Ultimate compressive strength 68 ρ² ε̇^0.06 MPa, and the same power of the rate on the modulus. Tests at 0.001 to 10 /s | Carter & Hayes 1977, Eqs. 3 and 5 | the same paper |
 | Strength 137 a^1.88, 114 a^1.72 MPa, limit 0.317 g/cm³. An ultimate *compressive* strength that finite element models use as yield | Keyak et al. | [Wako et al. 2018, Table 1](https://pmc.ncbi.nlm.nih.gov/articles/PMC6069821/), and [Yosibash, Tal & Trabelsi 2010](https://www.researchgate.net/publication/44570193_Predicting_the_yield_of_the_proximal_femur_using_high-order_finite-element_analysis_with_inhomogeneous_orthotropic_material_properties), which quote them. It is low for dense cortical bone: 130 MPa at 1800 kg/m³ |
 | Ash density 0.6 of the apparent density | Schileo et al. 2008: 0.598 | [abstract](https://pubmed.ncbi.nlm.nih.gov/18606417/) |
+
+## Contact
+
+| Formula | Source | Checked against |
+|---|---|---|
+| Hertz: contact modulus, radius of the circle, peak pressure | Hertz 1882; Johnson 1985 (neither was at hand) | Popov, Heß & Willert 2019, chapter 2 ([open book](https://library.oapen.org/bitstream/20.500.12657/23291/1/1006855.pdf)); two worked examples of [Shigley's solutions, ch. 3](https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH3.pdf), problems 3-149 and 3-151, whose contact radii the proofs reproduce to the digits in print. Their peak pressures, 487.2 and 603.4 MPa, are worked out there from the rounded radii; the exact ones are 487.1 and 603.9 |
+| Greatest force of an elastic impact | Popov, Heß & Willert 2019, chapter 2 | the energy of the contact at that force is the kinetic energy: a test |
+| A ball yields first at a peak pressure of 1.6 times its yield strength, for ν = 0.3 | Johnson 1985 | [Green 2005](https://www.itzhak.green.gatech.edu/rotordynamics/Poisson_ratio_and_critical_values.pdf), which has the number for every ν |
+
+## Mixtures
+
+| Formula | Source | Checked against |
+|---|---|---|
+| Voigt, Reuss, Hill | Voigt 1910, Reuss 1929, Hill 1952 (not at hand) | [Avseth, Mukerji & Mavko, Eqs. 1.1 and 1.2](https://assets.cambridge.org/97805218/16014/excerpt/9780521816014_excerpt.pdf); [Aligholi & Khandelwal 2022, Table 3](https://www.mdpi.com/2076-3263/12/11/413), a rock of four minerals, whose three averages of K and G the proofs reproduce to the digits in print |
+| Hashin-Shtrikman bounds, for the least and the greatest modulus each by itself | Hashin & Shtrikman 1963, Walpole 1966 (not at hand) | Avseth, Mukerji & Mavko, Eq. 1.4; [Berryman, SEP-138](https://sepwww.stanford.edu/data/media/public/docs/sep138/jim1/paper_html/node3.html) |
+| For which mixtures no narrower bounds exist | Kochmann & Milton 2014, Silvestre 2010 | [arXiv 1401.4142](https://arxiv.org/abs/1401.4142), [arXiv 1010.2278](https://arxiv.org/abs/1010.2278) |
+
+## Heat
+
+| Formula | Source | Checked against |
+|---|---|---|
+| Strain from a mean coefficient of expansion that counts from a temperature of its own | the definition of the mean coefficient | [Abaqus, Thermal Expansion](https://docs.software.vt.edu/abaqusv2025/English/SIMACAEMATRefMap/simamat-c-thermalexpan.htm) and [code_aster R4.08.01](https://code-aster.org/doc/v16/man_r/r4/r4.08.01.pdf), which have the same correction; EN 1993-1-2, Eq. 3.1a, whose elongation between two temperatures the proofs get back from its mean coefficients |
+
+## Fields
+
+| Statement | Source | Checked against |
+|---|---|---|
+| λ (B / B_s)² counts from the state in which the domains point every way; from domains across the axis it is 3/2 of that | the definition of λ_s | [Dapino 2002, Eqs. 3, 4, 7 and 8](https://bpb-us-w2.wpmucdn.com/u.osu.edu/dist/6/105859/files/2021/06/14_dapino-korea-2002.pdf) |

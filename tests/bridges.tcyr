@@ -1,0 +1,552 @@
+# bridges.tcyr — what 2.1.0 adds between dravya and its neighbours, as a program with ushma has it: the proved values,
+# and what each function does at its limits.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "src/composite.cyr"
+include "src/soorat.cyr"
+include "lib/hisab.cyr"
+include "lib/ushma.cyr"
+include "src/thermal.cyr"
+include "tests/say.cyr"
+include "tests/truth_core.cyr"
+include "tests/truth_thermal.cyr"
+include "tests/truth_bridges.cyr"
+
+const NAN = 0x7FF8000000000000;
+const INF = 0x7FF0000000000000;
+
+fn bone() {
+    test_group("bone at a rate of strain");
+    var nan: f64 = NAN;
+    var inf: f64 = INF;
+    var bad = 0;
+    var k = 1;
+    while (k <= 40) {
+        var rho: f64 = 47.3 * f64_from(k);
+        var a: f64 = dravya_bone_youngs_modulus_at_rate(rho, 1.0);
+        var b: f64 = dravya_bone_density_to_youngs_modulus(rho);
+        bad = bad + (load64(&a) != load64(&b));
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "at 1 per second the modulus is the one without a rate");
+    same(dravya_bone_youngs_modulus_at_rate(1000.0, 1.0), 3790000000.0, "3790 MPa at 1 g/cm^3");
+    same(dravya_bone_strength_at_rate(1000.0, 1.0), 68000000.0, "and 68 MPa");
+    same(dravya_bone_strength_at_rate(1800.0, 1.0), 220320000.0, "cortical bone");
+    same(dravya_bone_strength_at_rate(1800.0, -0.01), dravya_bone_strength_at_rate(1800.0, 0.01),
+      "a compression's rate is below 0");
+    assert(dravya_bone_strength_at_rate(1800.0, 0.01) < dravya_bone_strength_at_rate(1800.0, 1.0),
+      "slower is weaker");
+    same(dravya_bone_strength_at_rate(1800.0, 0.0), 0.0, "without a rate the relation gives nothing");
+    same(dravya_bone_strength_at_rate(0.0, 1.0), 0.0, "nor without bone");
+    same(dravya_bone_strength_at_rate(-5.0, 1.0), 0.0, "a density below 0");
+    same(dravya_bone_strength_at_rate(-5.0, nan), nan, "a NaN comes first");
+    same(dravya_bone_strength_at_rate(nan, 1.0), nan, "as a density too");
+    same(dravya_bone_strength_at_rate(1800.0, -inf), inf, "a rate without end");
+    same(dravya_bone_strength_at_rate(0.0, inf), 0.0, "but not without bone");
+    return 0;
+}
+
+fn contact() {
+    test_group("Hertz's contact");
+    var nan: f64 = NAN;
+    var inf: f64 = INF;
+    same(dravya_contact_modulus(1.0, 0.0, 1.0, 0.0), 0.5, "two springs in a row");
+    same(dravya_contact_modulus(inf, 0.3, 3.0, 0.5), 4.0, "a rigid body: E / (1 - nu^2) of the other");
+    same(dravya_contact_modulus(3.0, 0.5, inf, 0.3), 4.0, "on either side");
+    same(dravya_contact_modulus(inf, 0.3, inf, 0.3), inf, "two of them");
+    same(dravya_contact_modulus(inf, 0.3, inf, 1.0), inf, "whatever their nu are");
+    same(dravya_contact_modulus(inf, 0.3, inf, 1.5), inf, "also one that no body has");
+    same(dravya_contact_modulus(inf, 0.3, 3.0, 1.0), 0.0, "a rigid one and one that divides by 0");
+    same(dravya_contact_modulus(inf, nan, 3.0, 0.5), nan, "a NaN counts even where the formula drops it");
+    same(dravya_contact_modulus(inf, 0.3, inf, nan), nan, "also here");
+    same(dravya_contact_modulus(0.0, 0.3, 0.0, 0.3), 0.0, "0 / 0");
+    same(dravya_contact_modulus(2.0, 1.0, 5.0, 1.0), 0.0, "two bodies that nothing presses in");
+    same(dravya_contact_modulus(2.0, 0.25, 7.0, 0.4), dravya_contact_modulus(7.0, 0.4, 2.0, 0.25),
+      "which is the first body does not matter");
+    # 3 F R / (4 E) = 8 for F = 4, R = 2 and E = 3 / 4: a = 2, and p0 = 3 F / (2 pi a^2) = 3 / (2 pi)
+    same(dravya_hertz_contact_radius(4.0, 2.0, 0.75), 2.0, "a circle of radius 2");
+    same(dravya_hertz_contact_radius(-4.0, 2.0, 0.75), 2.0, "the sign of the force does not count");
+    same(dravya_hertz_peak_pressure(4.0, 2.0, 0.75), 0.477464829275686, "3 / (2 pi)");
+    same(dravya_hertz_peak_pressure(-4.0, 2.0, 0.75), 0.477464829275686, "positive for either sign");
+    same(dravya_hertz_contact_radius(0.0, 2.0, 0.75), 0.0, "no force, no circle");
+    same(dravya_hertz_contact_radius(4.0, 0.0, 0.75), 0.0, "a point");
+    same(dravya_hertz_contact_radius(4.0, 2.0, -0.75), 0.0, "a modulus below 0");
+    same(dravya_hertz_contact_radius(4.0, 0.0, nan), nan, "a NaN comes first");
+    same(dravya_hertz_contact_radius(inf, 0.0, 0.75), 0.0, "a point under any force");
+    same(dravya_hertz_peak_pressure(inf, 2.0, 0.0), 0.0, "a modulus of 0 under any force");
+    same(dravya_hertz_contact_radius(4.0, 2.0, inf), 0.0, "two rigid bodies touch in a point");
+    same(dravya_hertz_peak_pressure(4.0, 2.0, inf), inf, "where the pressure has no end");
+    same(dravya_hertz_peak_pressure(4.0, 0.0, 0.75), 0.0, "a point is not a sphere");
+    same(dravya_hertz_peak_pressure(nan, 0.0, 0.75), nan, "a NaN comes first");
+    # 125 / 36 * 6^2 * 25 = 5^5
+    same(dravya_hertz_impact_force(1.0, 1.0, 25.0, 6.0), 5.0, "the fifth root of 3125");
+    same(dravya_hertz_impact_force(1.0, -1.0, 25.0, 6.0), 5.0, "coming from the other side");
+    same(dravya_hertz_impact_force(1.0, 0.0, 25.0, 6.0), 0.0, "at rest");
+    same(dravya_hertz_impact_force(0.0, 1.0, 25.0, 6.0), 0.0, "no mass");
+    same(dravya_hertz_impact_force(1.0, 1.0, -25.0, 6.0), 0.0, "no sphere");
+    same(dravya_hertz_impact_force(1.0, 1.0, 25.0, 0.0), 0.0, "no stiffness");
+    same(dravya_hertz_impact_force(0.0, inf, 25.0, 6.0), 0.0, "no mass, however fast");
+    same(dravya_hertz_impact_force(1.0, inf, 0.0, 6.0), 0.0, "no sphere, however fast");
+    same(dravya_hertz_impact_force(1.0, inf, 25.0, 0.0), 0.0, "no stiffness, however fast");
+    same(dravya_hertz_impact_force(0.0, nan, 25.0, 6.0), nan, "a NaN comes first");
+    same(dravya_hertz_impact_force(0.0, 1.0, 25.0, nan), nan, "wherever it stands");
+    same(dravya_hertz_impact_force(1.0, inf, 25.0, 6.0), inf, "a velocity without end");
+    # The force and the radius together: 2/5 F d, the energy of the contact pressed in by d = a^2 / R, is m v^2 / 2.
+    var f: f64 = dravya_hertz_impact_force(0.5, 2.0, 0.02, 100000000000.0);
+    var a: f64 = dravya_hertz_contact_radius(f, 0.02, 100000000000.0);
+    var energy: f64 = 0.4 * f * a * a / 0.02;
+    assert(f64_abs(energy - 1.0) < 0.000000000000001, "the energy that came in: 1 J");
+    return 0;
+}
+
+fn sevens(out: *f64): i64 {
+    var i = 0;
+    while (i < 4) { out[i] = 7.0; i = i + 1; }
+    return 0;
+}
+
+fn sevens_left(out: *f64): i64 {
+    var left = 0;
+    var i = 0;
+    while (i < 4) { left = left + (out[i] == 7.0); i = i + 1; }
+    return left;
+}
+
+# The bounds of a mixture of four, written over its shares, its bulk and its shear moduli.
+fn in_place(): i64 {
+    var all: f64[12];
+    var want: f64[4];
+    var bad = 0;
+    var over = 0;
+    while (over < 4) {
+        var i = 0;
+        while (i < 12) {
+            all[i] = 0.1 * f64_from(1 + i % 4);
+            if (i >= 4) { all[i] = 3.0 * f64_from(1 + (5 * i) % 7) + f64_from(i); }
+            i = i + 1;
+        }
+        var out: *f64 = &want;
+        if (over > 0) { out = &all + 32 * (over - 1); }
+        bad = bad + (dravya_mixture_hashin_shtrikman(&all, &all + 32, &all + 64, 4, out, 0) != DRAVYA_ERR_NONE);
+        bad = bad + (memeq(&want, out, 32) == 0);
+        over = over + 1;
+    }
+    assert(want[0] < want[1] && want[2] < want[3], "bounds that differ");
+    assert_eq(bad, 0, "over any of its inputs the bounds are the same");
+    return 0;
+}
+
+fn mixtures() {
+    test_group("mixtures");
+    var nan: f64 = NAN;
+    var inf: f64 = INF;
+    var f: f64[3];
+    var m: f64[3];
+    f[0] = 1.0;
+    f[1] = 1.0;
+    m[0] = 1.0;
+    m[1] = 3.0;
+    same(dravya_mixture_voigt(&f, &m, 2), 2.0, "(1 + 3) / 2");
+    same(dravya_mixture_reuss(&f, &m, 2), 1.5, "2 / (1 + 1/3)");
+    same(dravya_mixture_hill(&f, &m, 2), 1.75, "half way between them");
+    m[0] = 0.0;
+    same(dravya_mixture_voigt(&f, &m, 2), 1.5, "half of it a pore");
+    same(dravya_mixture_reuss(&f, &m, 2), 0.0, "which a body stressed alike does not carry");
+    same(dravya_mixture_hill(&f, &m, 2), 0.75, "half of Voigt's");
+    f[0] = 0.0;
+    same(dravya_mixture_reuss(&f, &m, 2), 3.0, "a pore without a share does not count");
+    f[1] = 0.0;
+    same(dravya_mixture_voigt(&f, &m, 2), 0.0, "no shares at all");
+    same(dravya_mixture_reuss(&f, &m, 2), 0.0, "no shares at all");
+    same(dravya_mixture_hill(&f, &m, 2), 0.0, "no shares at all");
+    same(dravya_mixture_voigt(&f, &m, 0), 0.0, "no parts");
+    f[1] = -0.5;
+    same(dravya_mixture_voigt(&f, &m, 2), 0.0, "a share below 0");
+    f[1] = 1.0;
+    m[0] = inf;
+    same(dravya_mixture_reuss(&f, &m, 2), 0.0, "an infinite modulus is refused, also without a share");
+    f[1] = -0.5;
+    m[0] = nan;
+    same(dravya_mixture_hill(&f, &m, 2), nan, "a NaN comes first, also without a share");
+
+    var k: f64[3];
+    var g: f64[3];
+    var out: f64[5];
+    var err: DravyaError;
+    f[0] = 0.5;
+    f[1] = 0.5;
+    k[0] = 1.0;
+    k[1] = 3.0;
+    g[0] = 0.75;
+    g[1] = 0.75;
+    out[4] = 7.0;
+    assert_eq(dravya_mixture_hashin_shtrikman(&f, &k, &g, 2, &out, &err), DRAVYA_ERR_NONE, "one shear modulus");
+    same(out[0], 1.6666666666666667, "1 / (1/2 / 2 + 1/2 / 4) - 1");
+    same(out[1], 1.6666666666666667, "is the one bulk modulus the mixture can have");
+    same(out[2], 0.75, "and it shears as its parts do");
+    same(out[3], 0.75, "from both sides");
+    same(out[4], 7.0, "four numbers, and no more");
+    g[0] = 0.0;
+    assert_eq(dravya_mixture_hashin_shtrikman(&f, &k, &g, 2, &out, &err), DRAVYA_ERR_NONE, "one part a fluid");
+    same(out[0], 1.5, "Reuss' bulk modulus");
+    same(out[2], 0.0, "may not shear at all");
+    assert(out[3] > 0.0, "or may");
+    var bad = 0;
+    var i = 0;
+    while (i < 9) {
+        f[0] = 0.5;
+        k[0] = 1.0;
+        g[0] = 0.75;
+        sevens(&out);
+        var wrong: f64 = -1.0;
+        if (i % 3 == 1) { wrong = inf; }
+        if (i % 3 == 2) { wrong = nan; }
+        if (i / 3 == 0) { f[0] = wrong; }
+        if (i / 3 == 1) { k[0] = wrong; }
+        if (i / 3 == 2) { g[0] = wrong; }
+        bad = bad + (dravya_mixture_hashin_shtrikman(&f, &k, &g, 2, &out, 0) != DRAVYA_ERR_INVALID_PARAMETER);
+        bad = bad + (sevens_left(&out) != 4);
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "a number below 0, an infinite one and a NaN are refused, and nothing is written");
+    g[0] = -1.0;
+    assert_eq(dravya_mixture_hashin_shtrikman(&f, &k, &g, 2, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "refused");
+    tells(&err, "invalid parameter: shear = -1 (must be non-negative and finite)");
+    f[1] = -1.0;
+    assert_eq(dravya_mixture_hashin_shtrikman(&f, &k, &g, 2, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "a share");
+    tells(&err, "invalid parameter: shear = -1 (must be non-negative and finite)");
+    g[0] = 0.75;
+    assert_eq(dravya_mixture_hashin_shtrikman(&f, &k, &g, 2, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "a share");
+    tells(&err, "invalid parameter: fractions = -1 (must be non-negative and finite)");
+    k[0] = -2.0;
+    assert_eq(dravya_mixture_hashin_shtrikman(&f, &k, &g, 2, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "a modulus");
+    tells(&err, "invalid parameter: bulk = -2 (must be non-negative and finite)");
+    assert_eq(dravya_mixture_hashin_shtrikman(&f, &k, &g, 0, &out, &err), DRAVYA_ERR_INVALID_PARAMETER, "no parts");
+    tells(&err, "invalid parameter: fractions = 0 (must not add up to 0)");
+    assert_eq(sevens_left(&out), 4, "nothing is written then either");
+    in_place();
+    return 0;
+}
+
+# Steel at 300 K, and at 500 K with half the stiffness and twice the expansion.
+fn softening(t: *DravyaTempMaterial): i64 {
+    var temps: f64[2];
+    var solids: i64[2 * 16];
+    var hot: *DravyaMaterial = &solids + sizeof(DravyaMaterial);
+    dravya_material_steel(&solids);
+    dravya_material_steel(hot);
+    temps[0] = 300.0;
+    temps[1] = 500.0;
+    var cold: *DravyaMaterial = &solids;
+    cold.thermal_expansion = 0.0078125;            # 2^-7
+    hot.thermal_expansion = 0.015625;
+    hot.youngs_modulus = 100000000000.0;
+    hot.poisson_ratio = 0.5;
+    cold.poisson_ratio = 0.25;
+    return dravya_temp_material_new(t, "Steel", &temps, &solids, 2, 0);
+}
+
+fn heat() {
+    test_group("a table's thermal strain and stress");
+    var nan: f64 = NAN;
+    var inf: f64 = INF;
+    var t: DravyaTempMaterial;
+    var s: DravyaStress;
+    assert_eq(softening(&t), DRAVYA_ERR_NONE, "a table");
+    same(dravya_temp_thermal_strain(&t, 500.0, 300.0, 300.0), 3.125, "alpha(500) 200");
+    same(dravya_temp_thermal_strain(&t, 400.0, 300.0, 300.0), 1.171875, "alpha(400) 100, half way up the line");
+    same(dravya_temp_thermal_strain(&t, 300.0, 500.0, 300.0), -3.125, "cooling takes back what heating gave");
+    same(dravya_temp_thermal_strain(&t, 500.0, 400.0, 300.0), 1.953125,
+      "what 500 K has over 400 K, which is not alpha(500) 100 = 1.5625");
+    same(dravya_temp_thermal_strain(&t, 450.0, 450.0, 300.0), 0.0, "no change, no strain");
+    same(dravya_temp_thermal_strain(&t, 700.0, 300.0, 300.0), 6.25, "past the table the last expansion holds");
+    same(dravya_temp_thermal_strain(&t, inf, 300.0, 300.0), inf, "without end");
+    same(dravya_temp_thermal_strain(&t, nan, 300.0, 300.0), nan, "a temperature that is a NaN");
+    same(dravya_temp_thermal_strain(&t, 500.0, nan, 300.0), nan, "a reference that is");
+    same(dravya_temp_thermal_strain(&t, 500.0, 300.0, nan), nan, "a datum that is");
+    # At 400 K: E = 1.5e11, nu = 3/8, a strain of 75/64.
+    dravya_temp_constrained_thermal_stress(&t, 400.0, 300.0, 300.0, DRAVYA_THERMAL_UNIAXIAL, &s);
+    same(s.xx, -175781250000.0, "a bar: -E e");
+    same(s.yy, 0.0, "free across");
+    dravya_temp_constrained_thermal_stress(&t, 400.0, 300.0, 300.0, DRAVYA_THERMAL_BIAXIAL, &s);
+    same(s.xx, -281250000000.0, "a plate: -E e / (1 - nu)");
+    same(s.xy, 0.0, "no shear");
+    same(s.yz, 0.0, "in any plane");
+    same(s.xz, 0.0, "at all");
+    same(s.yy, -281250000000.0, "both ways");
+    same(s.zz, 0.0, "free through its thickness");
+    var other: DravyaStress;
+    dravya_temp_constrained_thermal_stress(&t, 400.0, 300.0, 300.0, 9, &other);
+    assert_eq(memeq(&s, &other, 48), 1, "a constraint that is none of the three is the plate's");
+    dravya_temp_constrained_thermal_stress(&t, 400.0, 300.0, 300.0, DRAVYA_THERMAL_TRIAXIAL, &s);
+    same(s.xx, -703125000000.0, "held all round: -E e / (1 - 2 nu)");
+    same(s.zz, -703125000000.0, "every way");
+    dravya_temp_constrained_thermal_stress(&t, 500.0, 300.0, 300.0, DRAVYA_THERMAL_TRIAXIAL, &s);
+    same(s.xx, -inf, "nothing gives way where nu is 1/2");
+    dravya_temp_constrained_thermal_stress(&t, 500.0, 500.0, 300.0, DRAVYA_THERMAL_TRIAXIAL, &s);
+    same(s.xx, 0.0, "but without a change there is nothing to hold");
+    dravya_temp_constrained_thermal_stress(&t, 400.0, nan, 300.0, DRAVYA_THERMAL_UNIAXIAL, &s);
+    same(s.xx, nan, "a NaN");
+    same(s.yy, 0.0, "but not across the bar");
+    dravya_temp_material_drop(&t);
+
+    # A table of one point is a material that does not change.
+    var m: DravyaMaterial;
+    var at: f64[1];
+    at[0] = 300.0;
+    dravya_material_aluminum(&m);
+    assert_eq(dravya_temp_material_new(&t, "Aluminum", &at, &m, 1, 0), DRAVYA_ERR_NONE, "one point");
+    var bad = 0;
+    var k = 0;
+    while (k < 30) {
+        dravya_temp_constrained_thermal_stress(&t, 250.0 + 7.25 * f64_from(k), 250.0, 250.0, k % 3, &s);
+        dravya_constrained_thermal_stress_with(&m, 7.25 * f64_from(k), k % 3, &other);
+        bad = bad + (memeq(&s, &other, 48) == 0);
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "it is held as that is");
+    dravya_temp_material_drop(&t);
+    return 0;
+}
+
+# Whether two histories are the same, to the bit.
+fn same_history(a: *DravyaBuf, b: *DravyaBuf): i64 {
+    if (a.len != b.len) { return 0; }
+    var i = 0;
+    while (i < a.len) {
+        var s: *DravyaThermalStep = dravya_thermal_step(a, i);
+        var t: *DravyaThermalStep = dravya_thermal_step(b, i);
+        if (s.time != t.time || s.first_yield_node != t.first_yield_node) { return 0; }
+        var k = 0;
+        while (k < 3) {
+            var x: *DravyaBuf = _dravya_list(s, k);
+            var y: *DravyaBuf = _dravya_list(t, k);
+            if (x.len != y.len || memeq(x.ptr, y.ptr, 8 * x.len) == 0) { return 0; }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# A plate of 11 nodes at 300 K with its left face put at 600 K.
+fn hot_plate(g: *UsGrid1D): i64 {
+    var left: UsBoundaryCondition;
+    var right: UsBoundaryCondition;
+    us_boundary_fixed(&left, 600.0);
+    us_boundary_fixed(&right, 300.0);
+    var t, v = us_grid1d_new(g, 11, 0.05, 0.0000125, 300.0, &left, &right);
+    return is_ok(t);
+}
+
+fn old_and_new() {
+    test_group("the functions of 1.2.1 are these with their constraint");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var g: UsGrid1D;
+    var sheet: UsGrid2D;
+    var net: UsNetwork;
+    assert_eq(hot_plate(&g), 1, "a grid");
+    var t1, v1 = us_grid2d_new(&sheet, 4, 3, 1.0, 1.0, 300.0);
+    var t2, v2 = us_network_new(&net, 3);
+    var t3, v3 = us_network_add_resistance(&net, 0, 1, 2.0);
+    var t4, v4 = us_network_add_resistance(&net, 1, 2, 2.0);
+    var t5, v5 = us_network_set_fixed_temperature(&net, 0, 700.0);
+    var t6, v6 = us_network_set_fixed_temperature(&net, 2, 300.0);
+    assert_eq(is_ok(t1) + is_ok(t2) + is_ok(t3) + is_ok(t4) + is_ok(t5) + is_ok(t6), 6, "a sheet and a network");
+    us_grid2d_set_node(&sheet, 2, 1, 400.0);
+    us_grid2d_set_node(&sheet, 1, 2, 900.0);
+    var a: DravyaBuf;
+    var b: DravyaBuf;
+    dravya_buf_init(&a, 0);
+    dravya_buf_init(&b, 0);
+    var e = dravya_stress_from_thermal_grid_1d(&m, &g, 300.0, &a);
+    e = e | dravya_stress_from_thermal_grid_1d_with(&m, &g, 300.0, DRAVYA_THERMAL_TRIAXIAL, &b);
+    e = e | dravya_stress_from_thermal_grid_2d(&m, &sheet, 300.0, &a);
+    e = e | dravya_stress_from_thermal_grid_2d_with(&m, &sheet, 300.0, DRAVYA_THERMAL_TRIAXIAL, &b);
+    e = e | dravya_stress_from_thermal_network(&m, &net, 300.0, &a, 0);
+    e = e | dravya_stress_from_thermal_network_with(&m, &net, 300.0, DRAVYA_THERMAL_TRIAXIAL, &b, 0);
+    assert_eq(e, DRAVYA_ERR_NONE, "their stresses");
+    assert_eq(a.len, 11 + 12 + 3, "of every node, one list after the other");
+    assert_eq(b.len == a.len && memeq(a.ptr, b.ptr, 48 * a.len), 1, "are the same");
+    assert(cell(a.ptr, 0) < 0.0, "and there are some");
+    assert_eq(dravya_find_thermal_yield_1d(&m, &g, 300.0), 0, "the hot face yields");
+    assert_eq(dravya_find_thermal_yield_1d_with(&m, &g, 300.0, DRAVYA_THERMAL_BIAXIAL), 0, "in the plane");
+
+    # 2e11 * 1.2e-5 = 2.4 MPa/K and 250 MPa: a bar yields at 104.2 K, a plate at 72.9 K.
+    assert_eq(dravya_find_thermal_yield_2d_with(&m, &sheet, 300.0, DRAVYA_THERMAL_BIAXIAL), 6,
+      "node 2 of row 1, at 400 K, yields as a plate");
+    assert_eq(dravya_find_thermal_yield_2d_with(&m, &sheet, 300.0, DRAVYA_THERMAL_UNIAXIAL), 9,
+      "as a bar only node 1 of row 2, at 900 K");
+    assert_eq(dravya_find_thermal_yield_2d_with(&m, &sheet, 300.0, DRAVYA_THERMAL_TRIAXIAL), -1, "held all round none");
+    assert_eq(dravya_find_thermal_yield_2d_with(&m, &sheet, 300.0, -1), 6, "an unknown constraint is the plate's");
+    m.yield_strength = 0.0;
+    assert_eq(dravya_find_thermal_yield_2d_with(&m, &sheet, 300.0, DRAVYA_THERMAL_TRIAXIAL), -1,
+      "even without any strength");
+    assert_eq(dravya_find_thermal_yield_2d_with(&m, &sheet, 300.0, DRAVYA_THERMAL_UNIAXIAL), 0, "where a bar does");
+    dravya_buf_drop(&a);
+    dravya_buf_drop(&b);
+    return 0;
+}
+
+fn runs() {
+    test_group("a run under each constraint");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    # 0 to 2: the three constraints. 3: a number that is none of them. 4: the function that is not told of one.
+    var h: DravyaBuf[5];
+    var k = 0;
+    while (k < 5) {
+        var g: UsGrid1D;
+        assert_eq(hot_plate(&g), 1, "the same plate");
+        var one: *DravyaBuf = _dravya_list(&h, k);
+        dravya_buf_init(one, 0);
+        var e = 0;
+        if (k == 4) { e = dravya_transient_thermal_stress_1d(&m, &g, 300.0, 0.1, 25, 10, one); }
+        else { e = dravya_transient_thermal_stress_1d_with(&m, &g, 300.0, k, 0.1, 25, 10, one); }
+        assert_eq(e, DRAVYA_ERR_NONE, "25 steps");
+        assert_eq(one.len, 3, "after 10, 20 and the last");
+        k = k + 1;
+    }
+    var bar: *DravyaThermalStep = dravya_thermal_step(_dravya_list(&h, 0), 2);
+    var plate: *DravyaThermalStep = dravya_thermal_step(_dravya_list(&h, 1), 2);
+    same(cell(bar.signed_stress.ptr, 0), -720000000.0, "a bar: 2e11 * 1.2e-5 * 300");
+    same(cell(bar.von_mises.ptr, 0), 720000000.0, "is von Mises' too");
+    assert_eq(bar.first_yield_node, 0, "beyond 250 MPa");
+    same(cell(plate.signed_stress.ptr, 0), -1028571428.5714285, "a plate: that over 0.7");
+    assert_eq(same_history(_dravya_list(&h, 1), _dravya_list(&h, 4)), 1,
+      "the function that is not told of one is the plate's");
+    assert_eq(same_history(_dravya_list(&h, 1), _dravya_list(&h, 3)), 1, "and so is an unknown constraint");
+    assert_eq(same_history(_dravya_list(&h, 1), _dravya_list(&h, 0)), 0, "but not the bar's");
+    var block: *DravyaThermalStep = dravya_thermal_step(_dravya_list(&h, 2), 2);
+    var bad = 0;
+    k = 0;
+    while (k < 11) {
+        bad = bad + (load64(block.signed_stress.ptr + 8 * k) != 0) + (load64(block.von_mises.ptr + 8 * k) != 0);
+        bad = bad + (cell(block.temperatures.ptr, k) != cell(bar.temperatures.ptr, k));
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "held all round nothing shears, whatever the temperatures");
+    assert_eq(block.any_yielded, 0, "and nothing yields");
+    same(dravya_peak_thermal_stress(_dravya_list(&h, 2)), 0.0, "ever");
+    var damage: f64[1];
+    assert_eq(dravya_thermal_fatigue_damage(_dravya_list(&h, 2), 0, 1000000000.0, -0.1, &damage), DRAVYA_ERR_NONE,
+      "its fatigue");
+    same(damage[0], 0.0, "is none");
+    k = 0;
+    while (k < 5) {
+        dravya_thermal_history_drop(_dravya_list(&h, k));
+        k = k + 1;
+    }
+    # A temperature that is a NaN shows under every constraint.
+    var g2: UsGrid1D;
+    var left: UsBoundaryCondition;
+    us_boundary_fixed(&left, 600.0);
+    var long: f64 = 0x7FE1CCF385EBC8A0;
+    k = 0;
+    while (k < 3) {
+        var t, v = us_grid1d_new(&g2, 5, 0.05, 0.0000125, 300.0, &left, &left);
+        assert_eq(is_ok(t), 1, "a grid");
+        assert_eq(dravya_transient_thermal_stress_1d_with(&m, &g2, 300.0, k, long, 1, 1, _dravya_list(&h, 0)),
+          DRAVYA_ERR_NONE, "a step of 1e308 s, past the end of ushma's numbers");
+        bar = dravya_thermal_step(_dravya_list(&h, 0), k);
+        assert_eq(load64(bar.signed_stress.ptr + 16), NAN, "its stress is a NaN");
+        assert_eq(load64(bar.von_mises.ptr + 16), NAN, "and von Mises'");
+        assert_eq(bar.any_yielded, 0, "nothing is known to yield");
+        k = k + 1;
+    }
+    dravya_thermal_history_drop(_dravya_list(&h, 0));
+    return 0;
+}
+
+# Every refusal of memory is one, and leaves the output as it was.
+fn no_memory() {
+    test_group("no memory");
+    var m: DravyaMaterial;
+    dravya_material_steel(&m);
+    var g: UsGrid1D;
+    var sheet: UsGrid2D;
+    var net: UsNetwork;
+    assert_eq(hot_plate(&g), 1, "a grid");
+    var t1, v1 = us_grid2d_new(&sheet, 4, 3, 1.0, 1.0, 300.0);
+    var t2, v2 = us_network_new(&net, 3);
+    var t3, v3 = us_network_add_resistance(&net, 0, 1, 2.0);
+    var t4, v4 = us_network_add_resistance(&net, 1, 2, 2.0);
+    var t5, v5 = us_network_set_fixed_temperature(&net, 0, 700.0);
+    assert_eq(is_ok(t1) + is_ok(t2) + is_ok(t3) + is_ok(t4) + is_ok(t5), 5, "a sheet and a network");
+    var which = 0;
+    while (which < 4) {
+        var live = fl_live_count();
+        var bad = 0;
+        var n = 0;
+        var code = DRAVYA_ERR_OUT_OF_MEMORY;
+        while (code != DRAVYA_ERR_NONE && n < 200) {
+            var b: DravyaBuf;
+            dravya_buf_init(&b, 0);
+            var held = 0;
+            while (which < 3 && held < 4) {        # as many as fill the first block
+                bad = bad + (_dravya_buf_append(&b, &m, 1, 48) != DRAVYA_ERR_NONE);
+                held = held + 1;
+            }
+            fl_fail_after(n);
+            if (which == 0) { code = dravya_stress_from_thermal_grid_1d_with(&m, &g, 300.0, 0, &b); }
+            if (which == 1) { code = dravya_stress_from_thermal_grid_2d_with(&m, &sheet, 300.0, 0, &b); }
+            if (which == 2) { code = dravya_stress_from_thermal_network_with(&m, &net, 300.0, 0, &b, 0); }
+            if (which == 3) { code = dravya_transient_thermal_stress_1d_with(&m, &g, 300.0, 0, 0.1, 3, 1, &b); }
+            fl_fail_after(-1);
+            if (code != DRAVYA_ERR_NONE) { bad = bad + (code != DRAVYA_ERR_OUT_OF_MEMORY) + (b.len != held); }
+            if (which < 3) {                       # what was there stays, and what is new comes after it
+                bad = bad + (memeq(b.ptr, &m, 48) == 0) + (memeq(b.ptr + 144, &m, 48) == 0);
+                bad = bad + (48 * b.len > b.cap);
+            }
+            if (code == DRAVYA_ERR_NONE && which < 3) {
+                var first: f64 = 0.0;
+                if (which == 0) { first = -720000000.0; }
+                if (which == 2) { first = -960000000.0; }
+                same(cell(b.ptr, 24), first, "the first new one is the first node's");
+            }
+            if (which < 3) { dravya_buf_drop(&b); } else { dravya_thermal_history_drop(&b); }
+            bad = bad + (fl_live_count() != live);
+            n = n + 1;
+        }
+        assert_eq(code, DRAVYA_ERR_NONE, "with memory it is done");
+        assert_gt(n, 1, "it was refused some");
+        assert_eq(bad, 0, "each time as what it was, and nothing is kept");
+        which = which + 1;
+    }
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    fl_poison_enable();                            # without it fl_live_count() is always 0
+    test_group("the proved values");
+    assert_gt(truth_file("tests/golden/bridges.txt", &bridges_find), 3400, "rows");
+    bone();
+    contact();
+    mixtures();
+    heat();
+    old_and_new();
+    runs();
+    no_memory();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

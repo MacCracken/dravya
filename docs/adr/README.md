@@ -22,3 +22,4 @@ Decisions about dravya — what we chose, the context, and the consequences we a
 - [001 — Port to Cyrius: 1.2.1 says what, not how much](001-cyrius-port.md)
 - [002 — One error limit for every function](002-one-error-limit.md)
 - [003 — Conflicts with 1.2.1 are listed with both values](003-conflicts-with-1.2.1.md)
+- [004 — The library that needs the other's types owns the bridge](004-who-owns-a-bridge.md)

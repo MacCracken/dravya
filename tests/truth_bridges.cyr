@@ -1,0 +1,146 @@
+# truth_bridges.cyr — which function each name of tests/golden/bridges.txt stands for.
+
+# A row is the shares and then as many moduli.
+fn _call_mix(at, n, out): i64 {
+    store64(out, fncall3(_find_fp, at, at + 4 * n, n / 2));
+    return 1;
+}
+
+# A row is the shares, the bulk and the shear moduli; the answer is the code, and the four bounds when it is 0.
+fn _call_bounds(at, n, out): i64 {
+    var e: DravyaError;
+    var k = n / 3;
+    store64(out, dravya_mixture_hashin_shtrikman(at, at + 8 * k, at + 16 * k, k, out + 8, &e));
+    if (load64(out) != DRAVYA_ERR_NONE) { return 1; }
+    return 5;
+}
+
+# The table of the `n` points at `at`, each a temperature and a material's E, nu and expansion.
+fn _table_of(t: *DravyaTempMaterial, at, n): i64 {
+    var temps: f64[8];
+    var solids: i64[128];
+    var e: DravyaError;
+    var i = 0;
+    while (i < n) {
+        var m: *DravyaMaterial = &solids + i * sizeof(DravyaMaterial);
+        dravya_material_steel(m);
+        temps[i] = load64(at + 32 * i);
+        m.youngs_modulus = load64(at + 32 * i + 8);
+        m.poisson_ratio = load64(at + 32 * i + 16);
+        m.thermal_expansion = load64(at + 32 * i + 24);
+        i = i + 1;
+    }
+    return dravya_temp_material_new(t, "a table", &temps, &solids, n, &e);
+}
+
+fn _call_table_strain(at, n, out): i64 {
+    var t: DravyaTempMaterial;
+    if (_table_of(&t, at + 24, (n - 3) / 4) != DRAVYA_ERR_NONE) { return 0; }
+    var x: f64 = dravya_temp_thermal_strain(&t, load64(at), load64(at + 8), load64(at + 16));
+    store64(out, load64(&x));
+    dravya_temp_material_drop(&t);
+    return 1;
+}
+
+fn _call_table_stress(at, n, out): i64 {
+    var t: DravyaTempMaterial;
+    var s: DravyaStress;
+    if (_table_of(&t, at + 24, (n - 3) / 4) != DRAVYA_ERR_NONE) { return 0; }
+    var k = 0;
+    while (k < 3) {
+        dravya_temp_constrained_thermal_stress(&t, load64(at), load64(at + 8), load64(at + 16), k, &s);
+        memcpy(out + 24 * k, &s, 24);
+        k = k + 1;
+    }
+    dravya_temp_material_drop(&t);
+    return 9;
+}
+
+# The normal stresses of each node in `b`, against those of the row's answer at `out`: 1 when all are the same bits.
+fn _same_nodes(b: *DravyaBuf, out, n): i64 {
+    if (b.len != n) { return 0; }
+    var i = 0;
+    while (i < n) {
+        if (memeq(b.ptr + 48 * i, out + 24 * i, 24) == 0) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# The row's temperatures as a grid of one dimension, as one of rows of 4 nodes, and as a network whose nodes are all
+# fixed. The first gives the answer, and the others have to agree with it: a word too few is given where they do not.
+fn _call_nodes(at, n, out): i64 {
+    var m: DravyaMaterial;
+    var line: UsGrid1D;
+    var plane: UsGrid2D;
+    var net: UsNetwork;
+    var e: DravyaError;
+    var b: DravyaBuf;
+    var count = n - 5;
+    var free: f64 = load64(at + 32);
+    dravya_buf_init(&b, 0);
+    _solid(at, &m);
+    if (_grid_of(&line, at + 40, count) == 0) { return 0; }
+    var whole = count == 12;
+    if (whole == 1) {
+        var t, v = us_grid2d_new(&plane, 4, 3, 1.0, 1.0, 300.0);
+        if (is_ok(t) == 0) { return 0; }
+    }
+    var t2, v2 = us_network_new(&net, count);
+    if (is_ok(t2) == 0) { return 0; }
+    var i = 0;
+    while (i < count) {
+        if (whole == 1) { vec_set(plane.nodes, i, load64(at + 40 + 8 * i)); }
+        if (f64_is_finite(load64(at + 40 + 8 * i)) == 0) { whole = 2; }
+        var t3, v3 = us_network_push_fixed(&net, i, load64(at + 40 + 8 * i));
+        if (is_ok(t3) == 0) { return 0; }
+        i = i + 1;
+    }
+    var words = 0;
+    var agree = 1;
+    var k = 0;
+    while (k < 3) {
+        var here = out + 8 * words;
+        store64(here, dravya_find_thermal_yield_1d_with(&m, &line, free, k));
+        b.len = 0;
+        if (dravya_stress_from_thermal_grid_1d_with(&m, &line, free, k, &b) != DRAVYA_ERR_NONE) { return 0; }
+        i = 0;
+        while (i < b.len) {
+            memcpy(here + 8 + 24 * i, b.ptr + 48 * i, 24);
+            i = i + 1;
+        }
+        words = words + 1 + 3 * b.len;
+        if (count == 12) {
+            b.len = 0;
+            if (dravya_find_thermal_yield_2d_with(&m, &plane, free, k) != load64(here)) { agree = 0; }
+            if (dravya_stress_from_thermal_grid_2d_with(&m, &plane, free, k, &b) != DRAVYA_ERR_NONE) { return 0; }
+            if (_same_nodes(&b, here + 8, count) == 0) { agree = 0; }
+        }
+        if (whole != 2) {
+            b.len = 0;
+            var code = dravya_stress_from_thermal_network_with(&m, &net, free, k, &b, &e);
+            if (code != DRAVYA_ERR_NONE || _same_nodes(&b, here + 8, count) == 0) { agree = 0; }
+        }
+        k = k + 1;
+    }
+    dravya_buf_drop(&b);
+    return words - 1 + agree;
+}
+
+fn bridges_find(name): i64 {
+    _find_open(name);
+    _find("bone_strength_at_rate", &_call_plain, &dravya_bone_strength_at_rate);
+    _find("bone_youngs_modulus_at_rate", &_call_plain, &dravya_bone_youngs_modulus_at_rate);
+    _find("contact_modulus", &_call_plain, &dravya_contact_modulus);
+    _find("hertz_contact_radius", &_call_plain, &dravya_hertz_contact_radius);
+    _find("hertz_peak_pressure", &_call_plain, &dravya_hertz_peak_pressure);
+    _find("hertz_impact_force", &_call_plain, &dravya_hertz_impact_force);
+    _find("mixture_voigt", &_call_mix, &dravya_mixture_voigt);
+    _find("mixture_reuss", &_call_mix, &dravya_mixture_reuss);
+    _find("mixture_hill", &_call_mix, &dravya_mixture_hill);
+    _find("mixture_hashin_shtrikman", &_call_bounds, 0);
+    _find("temp_thermal_strain", &_call_table_strain, 0);
+    _find("temp_constrained_thermal_stress", &_call_table_stress, 0);
+    _find("nodes_with", &_call_nodes, 0);
+    return _find_call;
+}

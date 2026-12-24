@@ -4,24 +4,26 @@
 
 ## Version
 
-**2.0.1**: sourced material values, and the repairs of a P(-1) audit ([report](../audit/2026-12-23-audit.md)). 2.0.0 was the
-port of the Rust crate 1.2.1 to Cyrius, a major version because names, arguments and results changed.
+**2.1.0**: the bridges, 18 functions between dravya and its neighbours, which 1.2.1 does not have; nothing older changed its
+results. 2.0.1 gave the materials their sources and repaired what a P(-1) audit found
+([report](../audit/2026-12-23-audit.md)). 2.0.0 was the port of the Rust crate 1.2.1 to Cyrius, a major version because names,
+arguments and results changed.
 
 ## Toolchain and dependencies
 
 - Cyrius 6.7.24, pinned in `cyrius.cyml`
 - The core needs the standard library only. `dist/dravya-thermal.cyr` needs [ushma](https://github.com/MacCracken/ushma) 2.0.1,
-  which brings hisab
+  which brings hisab 3.4.1. The four suites that use it also pass with hisab 3.6.0
 
 ## What there is
 
-- All 15 modules of 1.2.1 and all 213 of its public functions, in 19 source files
+- All 15 modules of 1.2.1 and all 213 of its public functions, and 18 more, in 19 source files
 - The one error limit, for every function: [ADR 002](../adr/002-one-error-limit.md)
-- 26,687 proved results of 148 functions, and suites for the rest: text, JSON, lists, errors, memory, logging
+- 30,193 proved results of 161 functions, and suites for the rest: text, JSON, lists, errors, memory, logging
 - A check for each of 1.2.1's 376 tests but four, which differ on purpose: [which one](../audit/2026-12-23-rust-tests.md)
-- Thirteen suites with 1,943 assertions, equal to the byte on x86_64, aarch64 (under qemu) and Windows (under wine).
+- Fourteen suites with 2,202 assertions, equal to the byte on x86_64, aarch64 (under qemu) and Windows (under wine).
   **No run on real ARM or Windows hardware yet**
-- Three fuzz harnesses, 36 benches, one example
+- Three fuzz harnesses, 44 benches, one example
 - Every public function has a comment and is named in a suite; the gates check both
 - `scripts/gates.sh` runs all of it but the benches; CI runs the same script
 
@@ -37,4 +39,5 @@ port of the Rust crate 1.2.1 to Cyrius, a major version because names, arguments
 
 ## Consumers
 
-impetus, soorat, kiran/joshua, ushma, sharira. None uses the port yet.
+None uses the port yet. kiran names the Rust crate, 1.2. impetus, soorat, ushma, sharira, bijli and khanij are in Cyrius, and the
+bridges are made for them; [ADR 004](../adr/004-who-owns-a-bridge.md) says which side of each is whose.

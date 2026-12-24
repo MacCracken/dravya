@@ -1,5 +1,48 @@
 # Changelog
 
+## [2.1.0] - 2026-12-23
+
+The bridges: 18 functions between dravya and its neighbours. Every result of 2.0.1 stays the same, to the bit, and no
+dependency, bundle, record or error code is new. Each new function is within the one error limit, with 3,506 proved results
+([sources](docs/development/sources.md)).
+
+### Added
+- **bridge** (collisions, for impetus) - Hertz's contact of two spheres. `dravya_contact_modulus` of two materials, one of which
+  may be rigid; `dravya_hertz_contact_radius` and `dravya_hertz_peak_pressure` under a force; `dravya_hertz_impact_force`, the
+  greatest force of an elastic impact, from masses and speed and not from a time step.
+- **bridge** (bone, for sharira) - `dravya_bone_youngs_modulus_at_rate` and `dravya_bone_strength_at_rate`: Carter & Hayes' laws
+  with their strain rate. At 1 per second the modulus is that of `dravya_bone_density_to_youngs_modulus`, to the bit.
+- **bridge** (rock, for khanij) - the stiffness of a mixture of minerals: `dravya_mixture_voigt`, `dravya_mixture_reuss`,
+  `dravya_mixture_hill`, and the bounds of `dravya_mixture_hashin_shtrikman`.
+- **material** - `dravya_temp_thermal_strain`: the free strain between two temperatures, from a table whose expansion counts from
+  a third.
+- **thermal** (for ushma) - the constraint as an argument: `dravya_stress_from_thermal_grid_1d_with`, `_grid_2d_with` and
+  `_network_with`, `dravya_find_thermal_yield_1d_with` and `dravya_transient_thermal_stress_1d_with`. The functions without
+  `_with` are these with the constraint that 1.2.1 has: held in all directions for the stress of a grid or a network, in a
+  plane for yielding and for a history.
+- **thermal** - `dravya_find_thermal_yield_2d_with`, the first node of a 2D grid that yields, and
+  `dravya_temp_constrained_thermal_stress`, the held stress of a material that changes with temperature.
+- **[ADR 004](docs/adr/004-who-owns-a-bridge.md)** - which side a bridge belongs to, and why there is none here that needs
+  khanij, soorat, impetus, sharira or bijli.
+- **guide** - [beside other libraries](docs/guides/getting-started.md#beside-other-libraries): units, an impulse that is no
+  force, which constraint, which reference temperature.
+- 8 benches, a suite, and three groups of fuzzing for the new functions.
+
+### Changed
+- **roadmap** - has only what is left to do, by release: 2.1.x to 2.10.x.
+- **comments** - say what was left unsaid: from which state `dravya_magnetic_to_magnetostrictive_strain` counts, that
+  `dravya_drucker_prager_from_mohr_coulomb` gives a cone that never yields under equal pressure from two sides from 36.87
+  degrees of friction on, which strengths to give for a brittle material, and that `DravyaThermalStep` depends on the
+  constraint of its run.
+- **README, overview** - no longer promise what no function backs: wave speeds, and rendering from physical properties.
+
+### Performance
+- The 36 benches of 2.0.1 are where they were: between -5.6 % and +3.3 % on two cores, for code that is mostly unchanged, so
+  that is the noise. `material/temp_dependent_at_temperature`, the one function rewritten: 1.5 % or less.
+- New, µs per call: a contact modulus 2.9, a contact radius 58, a peak pressure 61, an impact force 58, bone at a rate 57, a Hill
+  average of three minerals 10, their Hashin-Shtrikman bounds 40, a table's thermal strain 3.2
+  ([benchmarks](docs/benchmarks-rust-v-cyrius.md#210)).
+
 ## [2.0.1] - 2026-12-23
 
 Every material value now has a source, and a P(-1) audit went through the whole library, its proofs and its release: 227

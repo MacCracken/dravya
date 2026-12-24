@@ -185,6 +185,16 @@ fn limits(): i64 {
     assert_eq(dravya_find_thermal_yield_1d(&m, &g, 200.0), -1, "nothing is known to pass a strength that is a NaN");
     plate(&g, 300.0, 300.0);
     assert_eq(dravya_find_thermal_yield_1d(&m, &g, 300.0), -1, "nor does no stress");
+    unit(&m, 1.0, 5.0);
+    vec_set(g.nodes, 0, 0x7FF8000000000000);
+    vec_set(g.nodes, 10, 0x7FF8000000000000);
+    assert_eq(dravya_find_thermal_yield_1d(&m, &g, 300.0), -1, "a NaN over 0 is not known to yield");
+    unit(&m, 0.5, 5.0);
+    dravya_constrained_thermal_stress(&m, F64_NAN, &s);
+    assert_eq(load64(&s), 0x7FF8000000000000, "nor is it an infinite stress");
+    unit(&m, 1.5, 5.0);
+    plate(&g, 301.0, 300.0);
+    assert_eq(dravya_find_thermal_yield_1d(&m, &g, 300.0), -1, "1 / |1 - nu| = 2 of a strength of 5");
     unit(&m, 0.25, 1.0);
     var h: DravyaBuf;
     dravya_buf_init(&h, 0);
