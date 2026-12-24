@@ -317,7 +317,7 @@ Everyday inputs. 1.2.1 rounds at every step and ends a last digit or a few off; 
 
 ## By function
 
-26687 rows of 148 functions, those that `scripts/truth/digests.txt` pins (`f4308f9ab1b90e1d`) but for `bridges`, whose functions 1.2.1 does not have; 1.2.1 gives the exact result in 17848 of them. The rows are chosen to be hard as well as everyday, so the shares say nothing about everyday use.
+26687 rows of 148 functions, those that `scripts/truth/digests.txt` pins (`2a7474e2b565eddb`) but for `bridges` and `contact`, whose functions 1.2.1 does not have; 1.2.1 gives the exact result in 17848 of them. The rows are chosen to be hard as well as everyday, so the shares say nothing about everyday use.
 
 | Kind | Rows | What 1.2.1 gives |
 |---|---|---|

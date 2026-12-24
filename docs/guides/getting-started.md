@@ -10,7 +10,7 @@ dce = true
 
 [deps.dravya]
 git = "https://github.com/MacCracken/dravya.git"
-tag = "2.1.0"
+tag = "2.2.0"
 modules = ["dist/dravya.cyr"]
 ```
 
@@ -82,15 +82,25 @@ fn main() {
   1000.
 - **An impulse is no force.** A physics engine gives N s. For something that rests, its impulse over the time step is the force
   to give to `dravya_hertz_contact_radius` and `dravya_hertz_peak_pressure`. For something that hits, that quotient depends on
-  the step: take `dravya_hertz_impact_force`, with the speed *before* the collision and the reduced mass.
+  the step: take `dravya_hertz_impact_force`, with the speed *before* the collision and the reduced mass. An impact of metals
+  lasts a fraction of a millisecond (`dravya_hertz_impact_duration`), far less than a step.
 
 ```cyrius
 # A steel ball of 0.5 kg and 25 mm radius meets a fixed aluminum plate at 0.001 m/s.
 var e: f64 = dravya_contact_modulus(ball.youngs_modulus, ball.poisson_ratio, plate.youngs_modulus, plate.poisson_ratio);
 var force: f64 = dravya_hertz_impact_force(0.5, 0.001, 0.025, e);
-var peak: f64 = dravya_hertz_peak_pressure(force, 0.025, e);      # yields inside from about 1.6 times the yield strength on
+var time: f64 = dravya_hertz_impact_duration(0.5, 0.001, 0.025, e);
+# The ball yields inside from 0.018 m/s on, and the plate from 0.024.
+var ball_yields: f64 = dravya_hertz_yield_velocity(0.5, 0.025, e, ball.yield_strength, ball.poisson_ratio);
+var plate_yields: f64 = dravya_hertz_yield_velocity(0.5, 0.025, e, plate.yield_strength, plate.poisson_ratio);
 ```
 
+- **Hertz's contact is elastic, and metals yield early**: a ball on a flat of its own metal from half a millimetre a second on
+  for annealed copper, and from half a metre a second for Ti-6Al-4V. Faster than `dravya_hertz_yield_velocity` the force and
+  the pressure are upper estimates. Ask it, and `dravya_hertz_yield_force` for something that rests, once for each of the two
+  bodies, with its own yield strength and Poisson's ratio: the lower answer counts.
+- **Glass and concrete do not yield**, but crack at the circle's edge, where the surface is pulled by (1 - 2ν) p₀ / 3. And a pane
+  or a sheet bends away: Hertz's force is that on a thick body.
 - **How a body is held decides its thermal stress.** `dravya_stress_from_thermal_grid_1d` holds it in all directions, and
   `dravya_find_thermal_yield_1d` in a plane, as 1.2.1 has them. To have both agree, use the `_with` forms and give each the same
   constraint. A body that is free to grow is held in no way: its stress comes from how unevenly it is warm, and can be greater. `dravya_thermal_gradient_to_stress` is a scale for a held bar, without ushma.

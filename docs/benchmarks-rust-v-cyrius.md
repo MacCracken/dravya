@@ -93,4 +93,25 @@ benches above moved by -5.6 to +3.3 % against 2.0.1, which is noise. New functio
 
 A cube root, a fifth root and a power of 0.06 cost most: each is a logarithm and an exponential to 335 bits.
 
+## 2.2.0
+
+Taken on 2026-12-23 with all 16 threads busy. Of 24 runs of each version in turn on one core, the least times still differed by
+-37 to +56 %, and not alike on two cores, so they say nothing. What does not depend on the load is how many instructions a run
+executes, by the processor's own counter. The 44 benches above come to 14.887 billion with 2.1.0 and with 2.2.0, and three runs
+of each differ by less than 5 in 100,000.
+
+New functions, in instructions per call, counted over 1,000 calls. The time is that count at the 90 ps per instruction that
+`bridge/hertz_contact_radius` had above, an estimate and not a measurement:
+
+| Bench | Instructions | About |
+|---|---:|---:|
+| `bridge/hertz_contact_radius`, to compare | 642,996 | 58 µs |
+| `bridge/hertz_approach` | 649,693 | 59 µs |
+| `bridge/hertz_impact_duration` | 657,902 | 59 µs |
+| `bridge/hertz_peak_shear` | 2,118,696 | 191 µs |
+| `bridge/hertz_yield_velocity` | 2,336,913 | 211 µs |
+| `bridge/hertz_line_peak_pressure` | 97,383 | 9 µs |
+
+The place of the greatest shear stress costs most: a sine and a cosine to 384 bits, four times over.
+
 1.2.1's own record is `rust-old/bench-history.csv`.

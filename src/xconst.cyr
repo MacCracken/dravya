@@ -28,3 +28,12 @@ var _DRX_LN2: i64[8] = {
 # scripts/truth/edge.py computes it and checks these.
 const _DRAVYA_EDGE_HIGH = 1121522255231055262;
 const _DRAVYA_EDGE_LOW = 280773926684989527;
+
+# How long an elastic impact of two spheres lasts, over (m^2 / (E*^2 R |v|))^(1/5): 4/5 B(2/5, 1/2) (15/16)^(2/5) =
+# 2.8682656991.., with B Euler's beta function. To 512 bits.
+const _DRAVYA_IMPACT_LIMBS = 8;
+const _DRAVYA_IMPACT_EXP = 510;
+var _DRAVYA_IMPACT: i64[8] = {
+    0xF972A870A4082B85, 0xBAEDCF48560A3FED, 0x96B7951337B50223, 0x8DD5FD71FE8B350E,
+    0x77E820A59245CBBD, 0xC744F9C0091918C0, 0xA1BD20AFD8A1BE5D, 0xB791AA4B9214D653
+};

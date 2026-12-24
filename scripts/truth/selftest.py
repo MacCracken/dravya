@@ -19,6 +19,18 @@ holds(X.ln(2), "0.69314718055994530941723212145817656807550013436025")
 holds(X.exp(1), "2.71828182845904523536028747135266249775724709369995")
 holds(X.sqrt(2), "1.41421356237309504880168872420969807856967187537694")
 
+
+def meet(x, y):
+    assert x.lo <= y.hi and y.lo <= x.hi and x.hi - x.lo <= Q(1, 1 << 480), (x, y)
+
+
+# B(1/2, 1/2) = pi, B(1/3, 2/3) = pi / sin(pi / 3), B(1, q) = 1 / q, and where the integral is cut does not matter
+meet(X.beta(Q(1, 2), Q(1, 2)), X.pi())
+meet(X.beta(Q(1, 3), Q(2, 3)), 2 * X.pi() / X.sqrt(3))
+meet(X.beta(Q(1), Q(2, 5)), Real(Q(5, 2)))
+for at in (Q(1, 3), Q(5, 7)):
+    meet(X.beta(Q(2, 5), Q(1, 2), at), X.beta(Q(2, 5), Q(1, 2)))
+
 rng = random.Random(1)
 for _ in range(400):
     a = Real(Q(rng.getrandbits(53), 1 << rng.randrange(20, 90)) + Q(1, 1 << 80))

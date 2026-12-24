@@ -3,7 +3,7 @@
 A flat library. No source file includes another; `[lib] modules` in `cyrius.cyml` is the order.
 
 ```
-xconst.cyr        pi, ln 2 and the edge crack factor, to more digits than are needed (generated)
+xconst.cyr        pi, ln 2, the edge crack factor and the time of an impact, to more digits than are needed (generated)
 xreal.cyr         the arithmetic under every result: exact integers, one rounding at the end
 owned.cyr         buffers and text that belong to a record
 error.cyr         error codes, and the record that says more
@@ -19,7 +19,7 @@ material.cyr      13 materials, and tables over temperature
 constitutive.cyr  stiffness, plasticity, Johnson-Cook, neo-Hookean, orthotropic solids
 fatigue.cyr       Basquin, Miner, mean stress, Marin, Coffin-Manson, Neuber, rainflow
 fracture.cyr      stress intensity, toughness, J, Paris
-bridge.cyr        plain-number bridges: bone, collisions, heat, fields, mixtures of minerals
+bridge.cyr        plain-number bridges: bone, contact and impact, heat, fields, mixtures of minerals
 composite.cyr     laminas, laminate theory, failure criteria, progressive failure
 soorat.cyr        fields for soorat to draw
 
@@ -53,7 +53,7 @@ The rows are generated into `tests/golden/`, which is not committed; `scripts/tr
 
 ## Consumers
 
-- **impetus**: collision materials, the force and the pressure of an impact
+- **impetus**: collision materials; the force, the pressure and the duration of an impact, and from which speed on it yields
 - **soorat**: stress fields, deformed shapes and damage to draw
 - **kiran/joshua**: destructible environments
 - **ushma**: thermal expansion; its grids and networks give thermal stress

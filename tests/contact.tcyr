@@ -1,0 +1,268 @@
+# contact.tcyr — Hertz's contact, as 2.2.0 completes it: the proved values, and what each function does at its limits.
+
+include "src/xconst.cyr"
+include "src/xreal.cyr"
+include "src/owned.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/elastic.cyr"
+include "src/stress.cyr"
+include "src/strain.cyr"
+include "src/yield.cyr"
+include "src/beam.cyr"
+include "src/material.cyr"
+include "src/constitutive.cyr"
+include "src/fatigue.cyr"
+include "src/fracture.cyr"
+include "src/bridge.cyr"
+include "tests/say.cyr"
+include "tests/truth_core.cyr"
+include "tests/truth_contact.cyr"
+
+const NAN = 0x7FF8000000000000;
+const INF = 0x7FF0000000000000;
+
+# Whether x and y agree to 15 digits.
+fn near(x: f64, y: f64, what: cstring): i64 {
+    assert(f64_abs(x - y) <= 0.000000000000001 * f64_abs(y), what);
+    return 0;
+}
+
+fn far_and_long() {
+    test_group("how far and how long");
+    var nan: f64 = NAN;
+    var inf: f64 = INF;
+    # 3 F R / (4 E) = 8 for F = 4, R = 2 and E = 3 / 4: a = 2, and d = a^2 / R = 2
+    same(dravya_hertz_approach(4.0, 2.0, 0.75), 2.0, "a^2 / R");
+    same(dravya_hertz_approach(-4.0, 2.0, 0.75), 2.0, "the sign of the force does not count");
+    same(dravya_hertz_approach(32.0, 2.0, 0.75), 8.0, "8 times the force, 4 times as far");
+    same(dravya_hertz_approach(0.0, 2.0, 0.75), 0.0, "no force");
+    same(dravya_hertz_approach(4.0, 0.0, 0.75), 0.0, "a point is not a sphere");
+    same(dravya_hertz_approach(4.0, -2.0, 0.75), 0.0, "nor is this");
+    same(dravya_hertz_approach(4.0, 2.0, 0.0), 0.0, "no stiffness");
+    same(dravya_hertz_approach(inf, 0.0, 0.75), 0.0, "a point under any force");
+    same(dravya_hertz_approach(4.0, 2.0, inf), 0.0, "two rigid bodies");
+    same(dravya_hertz_approach(inf, 2.0, 0.75), inf, "a force without end");
+    same(dravya_hertz_approach(nan, 0.0, 0.75), nan, "a NaN comes first");
+    same(dravya_hertz_approach(4.0, nan, 0.0), nan, "wherever it stands");
+    same(dravya_hertz_approach(4.0, 0.0, nan), nan, "also here");
+    same(dravya_hertz_impact_duration(1.0, 1.0, 1.0, 1.0), 2.8682656991953315, "the constant by itself");
+    same(dravya_hertz_impact_duration(32.0, 1.0, 1.0, 1.0), 11.473062796781326, "32 times the mass, 4 times as long");
+    same(dravya_hertz_impact_duration(1.0, 32.0, 1.0, 1.0), 1.4341328495976657, "32 times as fast, half as long");
+    same(dravya_hertz_impact_duration(1.0, -32.0, 1.0, 1.0), 1.4341328495976657, "from the other side");
+    same(dravya_hertz_impact_duration(1.0, 1.0, 32.0, 1.0), 1.4341328495976657, "a larger radius, as the speed");
+    same(dravya_hertz_impact_duration(1.0, 0.0, 1.0, 1.0), inf, "the slower the longer, without end");
+    same(dravya_hertz_impact_duration(1.0, -0.0, 1.0, 1.0), inf, "for a 0 with a sign too");
+    same(dravya_hertz_impact_duration(1.0, 0.0, 1.0, inf), nan, "but two rigid bodies at rest have no answer");
+    same(dravya_hertz_impact_duration(1.0, inf, 1.0, 1.0), 0.0, "and the faster the shorter");
+    same(dravya_hertz_impact_duration(0.0, 1.0, 1.0, 1.0), 0.0, "no mass");
+    same(dravya_hertz_impact_duration(-1.0, 1.0, 1.0, 1.0), 0.0, "less than none");
+    same(dravya_hertz_impact_duration(0.0, 0.0, 1.0, 1.0), 0.0, "no mass at rest");
+    same(dravya_hertz_impact_duration(1.0, 1.0, 0.0, 1.0), 0.0, "no sphere");
+    same(dravya_hertz_impact_duration(1.0, 1.0, 1.0, -1.0), 0.0, "no stiffness");
+    same(dravya_hertz_impact_duration(nan, 1.0, 0.0, 1.0), nan, "a NaN comes first");
+    same(dravya_hertz_impact_duration(0.0, nan, 1.0, 1.0), nan, "as a speed");
+    same(dravya_hertz_impact_duration(0.0, 1.0, nan, 1.0), nan, "as a radius");
+    same(dravya_hertz_impact_duration(0.0, 1.0, 1.0, nan), nan, "as a modulus");
+    # A steel ball of 1 cm on steel at 1 m/s: 4/5 B(2/5, 1/2) d / v, with d the approach at the greatest force.
+    var most: f64 = dravya_hertz_impact_force(0.0329, 1.0, 0.01, 110000000000.0);
+    var d: f64 = dravya_hertz_approach(most, 0.01, 110000000000.0);
+    near(dravya_hertz_impact_duration(0.0329, 1.0, 0.01, 110000000000.0), 2.9432751843247047 * d, "2.94 d / v");
+    return 0;
+}
+
+fn beneath() {
+    test_group("the shear stress beneath the surface");
+    var nan: f64 = NAN;
+    var inf: f64 = INF;
+    same(dravya_hertz_peak_shear(1.0, 0.3), 0.3100205019545214, "nu = 0.3");
+    same(dravya_hertz_peak_shear_depth(1.0, 0.3), 0.4808644852928954, "... at 0.48 of the radius");
+    same(dravya_hertz_peak_shear(1.0, 0.0), 0.38482111095408783, "nu = 0");
+    same(dravya_hertz_peak_shear(1.0, -0.0), 0.38482111095408783, "... with a sign");
+    same(dravya_hertz_peak_shear_depth(1.0, 0.0), 0.3819362006941755, "... nearer to the surface");
+    same(dravya_hertz_peak_shear(1.0, 0.5), 0.266348563086629, "nu = 0.5, the last one");
+    same(dravya_hertz_peak_shear_depth(1.0, 0.5), 0.5478684611102143, "... and deeper");
+    same(dravya_hertz_peak_shear(4.0, -1.0), 3.0, "nu = -1, the first one: 3/4");
+    same(dravya_hertz_peak_shear_depth(4.0, -1.0), 0.0, "... on the surface");
+    same(dravya_hertz_peak_shear(-4.0, -1.0), 3.0, "the sign of the pressure does not count");
+    same(dravya_hertz_peak_shear(0.0, 0.3), 0.0, "no pressure");
+    same(dravya_hertz_peak_shear(inf, 0.3), inf, "a pressure without end");
+    same(dravya_hertz_peak_shear_depth(inf, 0.3), inf, "a radius without end");
+    same(dravya_hertz_peak_shear_depth(0.0, 0.3), 0.0, "a point");
+    same(dravya_hertz_peak_shear_depth(-1.0, 0.3), 0.0, "no circle");
+    same(dravya_hertz_peak_shear(1.0, 0.5000000000000001), 0.0, "past the last nu");
+    same(dravya_hertz_peak_shear(1.0, -1.0000000000000002), 0.0, "before the first");
+    same(dravya_hertz_peak_shear_depth(1.0, 0.5000000000000001), 0.0, "for the depth as well");
+    same(dravya_hertz_peak_shear_depth(1.0, -inf), 0.0, "and without end");
+    same(dravya_hertz_peak_shear(nan, 0.7), nan, "a NaN comes first");
+    same(dravya_hertz_peak_shear(0.0, nan), nan, "as nu too");
+    same(dravya_hertz_peak_shear_depth(nan, 0.7), nan, "for the depth");
+    same(dravya_hertz_peak_shear_depth(-1.0, nan), nan, "as nu too");
+    return 0;
+}
+
+fn begins() {
+    test_group("where it begins to yield");
+    var nan: f64 = NAN;
+    var inf: f64 = INF;
+    same(dravya_hertz_yield_pressure(1.0, 0.3), 1.6127965629619803, "nu = 0.3: 1.6 times the yield strength");
+    same(dravya_hertz_yield_pressure(1.0, 0.0), 1.2993050167137372, "nu = 0");
+    same(dravya_hertz_yield_pressure(1.0, 0.5), 1.877239337076418, "nu = 0.5");
+    same(dravya_hertz_yield_pressure(1.0, -0.5), 0.8660254037844386, "at the edge of the circle: sqrt(3) / 2");
+    same(dravya_hertz_yield_pressure(1.0, -1.0), 0.5773502691896257, "1 / sqrt(3)");
+    same(dravya_hertz_yield_pressure(inf, 0.3), inf, "what never yields");
+    same(dravya_hertz_yield_pressure(0.0, 0.3), 0.0, "what always does");
+    same(dravya_hertz_yield_pressure(-1.0, 0.3), 0.0, "no strength");
+    same(dravya_hertz_yield_pressure(1.0, 0.7), 0.0, "no Poisson's ratio");
+    same(dravya_hertz_yield_pressure(nan, 0.7), nan, "a NaN comes first");
+    same(dravya_hertz_yield_pressure(-1.0, nan), nan, "as nu too");
+    same(dravya_hertz_yield_force(0.01, 110000000000.0, 250000000.0, 0.3), 2.799444043921138, "3 N on a steel ball");
+    same(dravya_hertz_yield_force(0.0, 1.0, 1.0, 0.3), 0.0, "a point");
+    same(dravya_hertz_yield_force(1.0, -1.0, 1.0, 0.3), 0.0, "no stiffness");
+    same(dravya_hertz_yield_force(1.0, 1.0, 0.0, 0.3), 0.0, "no strength");
+    same(dravya_hertz_yield_force(1.0, 1.0, 1.0, 0.7), 0.0, "no Poisson's ratio");
+    same(dravya_hertz_yield_force(inf, 1.0, 1.0, 0.3), inf, "two flats");
+    same(dravya_hertz_yield_force(inf, 1.0, 0.0, 0.3), 0.0, "two flats without a strength");
+    same(dravya_hertz_yield_force(1.0, inf, 1.0, 0.3), 0.0, "what does not give way touches in a point");
+    same(dravya_hertz_yield_force(1.0, 1.0, inf, 0.3), inf, "what never yields");
+    same(dravya_hertz_yield_force(nan, 0.0, 1.0, 0.7), nan, "a NaN comes first");
+    same(dravya_hertz_yield_force(0.0, nan, 1.0, 0.3), nan, "as a modulus");
+    same(dravya_hertz_yield_force(0.0, 1.0, nan, 0.3), nan, "as a strength");
+    same(dravya_hertz_yield_force(0.0, 1.0, 1.0, nan), nan, "as nu");
+    same(dravya_hertz_yield_velocity(0.5, 0.01, 110000000000.0, 250000000.0, 0.3), 0.0012185480994817142, "1 mm/s");
+    same(dravya_hertz_yield_velocity(0.0, 1.0, 1.0, 1.0, 0.3), 0.0, "no mass");
+    same(dravya_hertz_yield_velocity(1.0, 0.0, 1.0, 1.0, 0.3), 0.0, "a point");
+    same(dravya_hertz_yield_velocity(1.0, 1.0, 0.0, 1.0, 0.3), 0.0, "no stiffness");
+    same(dravya_hertz_yield_velocity(1.0, 1.0, 1.0, -1.0, 0.3), 0.0, "no strength");
+    same(dravya_hertz_yield_velocity(1.0, 1.0, 1.0, 1.0, -1.5), 0.0, "no Poisson's ratio");
+    same(dravya_hertz_yield_velocity(inf, 1.0, 1.0, 1.0, 0.3), 0.0, "a mass without end");
+    same(dravya_hertz_yield_velocity(1.0, 1.0, 1.0, inf, 0.3), inf, "what never yields");
+    same(dravya_hertz_yield_velocity(1.0, 0.0, 1.0, inf, 0.3), 0.0, "... as a point");
+    same(dravya_hertz_yield_velocity(1.0, inf, 1.0, 0.0, 0.3), 0.0, "a flat without a strength");
+    same(dravya_hertz_yield_velocity(nan, 0.0, 1.0, 1.0, 0.7), nan, "a NaN comes first");
+    same(dravya_hertz_yield_velocity(0.0, nan, 1.0, 1.0, 0.3), nan, "as a radius");
+    same(dravya_hertz_yield_velocity(0.0, 1.0, nan, 1.0, 0.3), nan, "as a modulus");
+    same(dravya_hertz_yield_velocity(0.0, 1.0, 1.0, nan, 0.3), nan, "as a strength");
+    same(dravya_hertz_yield_velocity(0.0, 1.0, 1.0, 1.0, nan), nan, "as nu");
+    # The functions together: at the force and at the speed of first yield the peak
+    # pressure is that of first yield, and then the greatest shear stress is half of the yield strength.
+    var e: f64 = 110000000000.0;
+    var y: f64 = 276000000.0;
+    var k = 0;
+    while (k <= 5) {
+        var nu: f64 = 0.1 * f64_from(k);
+        var p: f64 = dravya_hertz_yield_pressure(y, nu);
+        near(dravya_hertz_peak_pressure(dravya_hertz_yield_force(0.01, e, y, nu), 0.01, e), p, "by the force");
+        var v: f64 = dravya_hertz_yield_velocity(0.03, 0.01, e, y, nu);
+        near(dravya_hertz_peak_pressure(dravya_hertz_impact_force(0.03, v, 0.01, e), 0.01, e), p, "by the speed");
+        near(dravya_hertz_peak_shear(p, nu), 0.5 * y, "half of the yield strength");
+        k = k + 1;
+    }
+    return 0;
+}
+
+# The place of the greatest shear stress is right to 330 bits, far more than a rounded result can show: what is left of
+# the equation it solves, g = 3 sin y (1 + cos y) - 2 m (pi - y - sin y), is that small beside y.
+fn to_the_bit() {
+    test_group("what the results are rounded from");
+    var w: i64[_DRX_SPACE];
+    var loose = 0;
+    var k = 0;
+    while (k <= 100) {
+        var nu: f64 = 0.015 * f64_from(k) - 1.0;
+        if (k == 0) { nu = -0.9999999999999999; }
+        if (k == 100) { nu = 0.5; }
+        _drx_open(&w, _DRX_SPACE);
+        var m = _dravya_one_nu(&w, nu);
+        var y = _dravya_hertz_deepest(&w, m);
+        var s, c = _drx_sincos(&w, y);
+        var up = _drx_muli(&w, _drx_mul(&w, s, _drx_add(&w, _drx_i(&w, 1), c)), 3);
+        var rest = _drx_sub(&w, _drx_sub(&w, _drx_pi(&w), y), s);
+        var g: *DrX = _drx_sub(&w, up, _drx_scale(&w, _drx_mul(&w, m, rest), 1));
+        loose = loose + (g.cls != _DRX_ZERO && _drx_mag(g) + 330 > _drx_mag(y));
+        k = k + 1;
+    }
+    assert_eq(loose, 0, "the equation holds to 330 bits");
+    # With too little room the answer is a NaN, and never another number.
+    var wrong = 0;
+    var none = 0;
+    k = 10;
+    while (k < 2200) {
+        var i = 0;
+        while (i < 3) {
+            var ratio: f64 = 0.3 - 0.65 * f64_from(i);      # on the axis, at the edge, and -1, where the axis is easy
+            var want: f64 = dravya_hertz_yield_pressure(3.0, ratio);
+            _drx_open(&w, k);
+            var got: f64 = _drx_out(_dravya_hertz_limit(&w, 3.0, ratio));
+            none = none + (got != got);
+            wrong = wrong + (got == got && got != want);
+            i = i + 1;
+        }
+        k = k + 1 + 6 * (k > 300);
+    }
+    assert_gt(none, 800, "a workspace that is too small");
+    assert_eq(wrong, 0, "gives no number");
+    return 0;
+}
+
+fn cylinders() {
+    test_group("cylinders");
+    var nan: f64 = NAN;
+    var inf: f64 = INF;
+    same(dravya_hertz_line_half_width(1.0, 1.0, 1.0, 1.0), 1.1283791670955126, "2 / sqrt(pi)");
+    same(dravya_hertz_line_half_width(4.0, 1.0, 1.0, 1.0), 2.256758334191025, "4 times the force, twice the width");
+    same(dravya_hertz_line_half_width(-4.0, 1.0, 1.0, 1.0), 2.256758334191025, "whatever its sign");
+    same(dravya_hertz_line_half_width(8.0, 2.0, 1.0, 1.0), 2.256758334191025, "what counts is the force per length");
+    same(dravya_hertz_line_half_width(1.0, 1.0, 4.0, 1.0), 2.256758334191025, "a larger radius");
+    same(dravya_hertz_line_half_width(1.0, 1.0, 1.0, 4.0), 0.5641895835477563, "a stiffer body");
+    same(dravya_hertz_line_half_width(0.0, 1.0, 1.0, 1.0), 0.0, "no force");
+    same(dravya_hertz_line_half_width(1.0, 0.0, 1.0, 1.0), 0.0, "no length");
+    same(dravya_hertz_line_half_width(1.0, 1.0, -1.0, 1.0), 0.0, "no cylinder");
+    same(dravya_hertz_line_half_width(1.0, 1.0, 1.0, 0.0), 0.0, "no stiffness");
+    same(dravya_hertz_line_half_width(inf, 1.0, 1.0, 1.0), inf, "a force without end");
+    same(dravya_hertz_line_half_width(inf, 1.0, 0.0, 1.0), 0.0, "... but not without a cylinder");
+    same(dravya_hertz_line_half_width(1.0, 1.0, 1.0, inf), 0.0, "two rigid bodies touch in a line");
+    same(dravya_hertz_line_half_width(nan, 0.0, 1.0, 1.0), nan, "a NaN comes first");
+    same(dravya_hertz_line_half_width(1.0, nan, 0.0, 1.0), nan, "as a length");
+    same(dravya_hertz_line_half_width(1.0, 0.0, nan, 1.0), nan, "as a radius");
+    same(dravya_hertz_line_half_width(1.0, 0.0, 1.0, nan), nan, "as a modulus");
+    same(dravya_hertz_line_peak_pressure(1.0, 1.0, 1.0, 1.0), 0.5641895835477563, "1 / sqrt(pi)");
+    same(dravya_hertz_line_peak_pressure(4.0, 1.0, 1.0, 1.0), 1.1283791670955126,
+      "4 times the force, twice the pressure");
+    same(dravya_hertz_line_peak_pressure(-4.0, 1.0, 1.0, 1.0), 1.1283791670955126, "positive for either sign");
+    same(dravya_hertz_line_peak_pressure(1.0, 1.0, 1.0, 4.0), 1.1283791670955126, "a stiffer body");
+    same(dravya_hertz_line_peak_pressure(4.0, 1.0, 4.0, 1.0), 0.5641895835477563, "a larger radius");
+    same(dravya_hertz_line_peak_pressure(0.0, 1.0, 1.0, 1.0), 0.0, "no force");
+    same(dravya_hertz_line_peak_pressure(1.0, -1.0, 1.0, 1.0), 0.0, "no length");
+    same(dravya_hertz_line_peak_pressure(1.0, 1.0, 0.0, 1.0), 0.0, "no cylinder");
+    same(dravya_hertz_line_peak_pressure(1.0, 1.0, 1.0, 0.0), 0.0, "no stiffness");
+    same(dravya_hertz_line_peak_pressure(inf, 1.0, 1.0, 0.0), 0.0, "... under any force");
+    same(dravya_hertz_line_peak_pressure(1.0, 1.0, 1.0, inf), inf, "along a line the pressure has no end");
+    same(dravya_hertz_line_peak_pressure(1.0, 1.0, inf, 1.0), 0.0, "and on a flat there is none");
+    same(dravya_hertz_line_peak_pressure(nan, 0.0, 1.0, 1.0), nan, "a NaN comes first");
+    same(dravya_hertz_line_peak_pressure(1.0, nan, 0.0, 1.0), nan, "as a length");
+    same(dravya_hertz_line_peak_pressure(1.0, 0.0, nan, 1.0), nan, "as a radius");
+    same(dravya_hertz_line_peak_pressure(1.0, 0.0, 1.0, nan), nan, "as a modulus");
+    # The pressure over the strip is half an ellipse, whose area is the force per length.
+    var b: f64 = dravya_hertz_line_half_width(1000.0, 0.02, 0.01, 110000000000.0);
+    var p: f64 = dravya_hertz_line_peak_pressure(1000.0, 0.02, 0.01, 110000000000.0);
+    near(1.5707963267948966 * p * b * 0.02, 1000.0, "pi / 2 p0 b L is the force");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    test_group("the proved values");
+    assert_gt(truth_file("tests/golden/contact.txt", &contact_find), 2400, "rows");
+    far_and_long();
+    beneath();
+    begins();
+    to_the_bit();
+    cylinders();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

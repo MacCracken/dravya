@@ -281,6 +281,37 @@ fn tables(rounds): i64 {
     return 0;
 }
 
+# Two Poisson's ratios that a body can have, anywhere from -1 to 1/2, and every other time next to each other: from the
+# lower to the higher one the stress beneath the surface falls, its depth grows, and the pressure at first yield grows.
+# That pressure is the lower one of the two places that count, the axis and the circle's edge.
+fn contacts(rounds): i64 {
+    var round = 0;
+    while (round < rounds) {
+        var a: f64 = 1.5 * f64_from(below(1 << 53)) / 9007199254740992.0 - 1.0;
+        var b: f64 = 1.5 * f64_from(below(1 << 53)) / 9007199254740992.0 - 1.0;
+        if (round & 1) { b = a + 0.000000000000001 * f64_from(below(9)); }
+        if (b > 0.5) { b = 0.5; }
+        if (a > b) {
+            var c: f64 = a;
+            a = b;
+            b = c;
+        }
+        want(dravya_hertz_peak_shear(1.0, a) >= dravya_hertz_peak_shear(1.0, b), "out of order", "hertz_peak_shear");
+        var low: f64 = dravya_hertz_peak_shear_depth(1.0, a);
+        var high: f64 = dravya_hertz_peak_shear_depth(1.0, b);
+        want(0.0 <= low && low <= high && high < 0.548, "out of order", "hertz_peak_shear_depth");
+        low = dravya_hertz_yield_pressure(1.0, a);
+        high = dravya_hertz_yield_pressure(1.0, b);
+        want(0.577 < low && low <= high && high < 1.878, "out of order", "hertz_yield_pressure");
+        var first: f64 = 0.5 / dravya_hertz_peak_shear(1.0, a);
+        var edge: f64 = 1.7320508075688772 / (1.0 - 2.0 * a);
+        if (edge < first) { first = edge; }
+        want(f64_abs(low - first) < 0.00000000000001, "not the lower one", "hertz_yield_pressure");
+        round = round + 1;
+    }
+    return 0;
+}
+
 fn main() {
     alloc_init();
     number("hookes_law", &dravya_hookes_law, 2, 0);
@@ -359,6 +390,15 @@ fn main() {
     number("hertz_contact_radius", &dravya_hertz_contact_radius, 3, 0);
     number("hertz_peak_pressure", &dravya_hertz_peak_pressure, 3, 0);
     number("hertz_impact_force", &dravya_hertz_impact_force, 4, 0);
+    number("hertz_approach", &dravya_hertz_approach, 3, 0);
+    number("hertz_impact_duration", &dravya_hertz_impact_duration, 4, 0);
+    number("hertz_peak_shear", &dravya_hertz_peak_shear, 2, 0);
+    number("hertz_peak_shear_depth", &dravya_hertz_peak_shear_depth, 2, 0);
+    number("hertz_yield_pressure", &dravya_hertz_yield_pressure, 2, 0);
+    number("hertz_yield_force", &dravya_hertz_yield_force, 4, 0);
+    number("hertz_yield_velocity", &dravya_hertz_yield_velocity, 5, 0);
+    number("hertz_line_half_width", &dravya_hertz_line_half_width, 4, 0);
+    number("hertz_line_peak_pressure", &dravya_hertz_line_peak_pressure, 4, 0);
     number("temperature_to_thermal_strain", &dravya_temperature_to_thermal_strain, 2, 0);
     number("thermal_gradient_to_stress", &dravya_thermal_gradient_to_stress, 4, 0);
     number("e_field_to_piezo_stress", &dravya_e_field_to_piezo_stress, 2, 0);
@@ -385,6 +425,7 @@ fn main() {
     mixtures(1500, 20);
     mixtures(60, 300);
     tables(3000);
+    contacts(300);
     want(_drx_full_count == 0, "was full", "a workspace");
     if (bad > 0) {
         print_num(bad);

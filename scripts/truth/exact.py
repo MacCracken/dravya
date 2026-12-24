@@ -358,6 +358,27 @@ def sin(x): return sincos(x)[0]
 def cos(x): return sincos(x)[1]
 
 
+def _cut(x):
+    """x to the working precision, outwards, also where it is one rational: a long sum of those grows without end."""
+    return Real(_down(x.lo, BITS), _up(x.hi, BITS))
+
+
+def beta(p, q, at=Q(1, 2)):
+    """Euler's beta function of two rationals above 0 and up to 1: the integral of t^(p-1) (1-t)^(q-1) from 0 to 1, cut in
+    two at `at`. Each part is a series without a negative term, x^p sum (1-q)_n / n! x^n / (p+n), whose terms fall at least
+    as fast as x^n."""
+    def part(p, q, x):
+        term, total, n = Real(1), Real(0), 0                 # (1-q)_n x^n / n!, at most x^n
+        while term.hi > Q(1, 1 << (BITS + 20)):
+            total = total + _cut(term / (p + n))
+            term = _cut(term * x * (n + 1 - q) / (n + 1))
+            n += 1
+        rest = term.hi / (p + n) / (1 - x)
+        return power(x, p) * Real(total.lo, total.hi + rest)
+    assert 0 < p <= 1 and 0 < q <= 1 and 0 < at < 1
+    return part(p, q, at) + part(q, p, 1 - at)
+
+
 # -- binary64 ------------------------------------------------------------------------------------------------------
 
 INF = 0x7FF0000000000000

@@ -101,6 +101,7 @@ verdict() { # verdict <suite> <target> : it passed, and said what the x86_64 bui
 if want truth; then
     step "exact arithmetic" python3 -I -B scripts/truth/selftest.py
     step "edge crack factor" python3 -I -B scripts/truth/edge.py
+    step "contact stresses" python3 -I -B scripts/truth/field.py
     step "constants" python3 -I -B scripts/gen_tables.py
     step "corpus" python3 -I -B scripts/truth/gen.py
 fi

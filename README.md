@@ -27,7 +27,8 @@ says what became of each part.
 - **Fatigue**: Basquin, Miner, Goodman, Gerber, Soderberg, Marin, Coffin-Manson, Neuber, ASTM E1049 rainflow counting
 - **Bridges**, plain numbers from and to its neighbours:
   - bone and tendon (sharira): stiffness and strength from density, also at a rate of strain
-  - collisions (impetus): Hertz's contact and the force of an elastic impact
+  - collisions (impetus): Hertz's contact of spheres and cylinders, when it begins to yield, and the force and the duration of
+    an elastic impact
   - heat (ushma): free strain, also from a table over temperature
   - fields (bijli): piezoelectric stress, magnetostrictive strain
   - rock (khanij): density and stiffness of a mixture of minerals: the bounds of Voigt, Reuss and Hashin-Shtrikman, and

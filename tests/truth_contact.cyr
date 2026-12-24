@@ -1,0 +1,15 @@
+# truth_contact.cyr — which function each name of tests/golden/contact.txt stands for.
+
+fn contact_find(name): i64 {
+    _find_open(name);
+    _find("hertz_approach", &_call_plain, &dravya_hertz_approach);
+    _find("hertz_impact_duration", &_call_plain, &dravya_hertz_impact_duration);
+    _find("hertz_peak_shear", &_call_plain, &dravya_hertz_peak_shear);
+    _find("hertz_peak_shear_depth", &_call_plain, &dravya_hertz_peak_shear_depth);
+    _find("hertz_yield_pressure", &_call_plain, &dravya_hertz_yield_pressure);
+    _find("hertz_yield_force", &_call_plain, &dravya_hertz_yield_force);
+    _find("hertz_yield_velocity", &_call_plain, &dravya_hertz_yield_velocity);
+    _find("hertz_line_half_width", &_call_plain, &dravya_hertz_line_half_width);
+    _find("hertz_line_peak_pressure", &_call_plain, &dravya_hertz_line_peak_pressure);
+    return _find_call;
+}

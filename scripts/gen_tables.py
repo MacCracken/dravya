@@ -1,4 +1,5 @@
-"""gen_tables.py - writes src/xconst.cyr: pi and ln 2 as 64-bit limbs, from the proved intervals of scripts/truth/exact.py.
+"""gen_tables.py - writes src/xconst.cyr: pi, ln 2 and the time of an impact as 64-bit limbs, from the proved intervals of
+scripts/truth/exact.py.
 
     python3 -I -B scripts/gen_tables.py            # check: fails if src/xconst.cyr is not what this script writes
     python3 -I -B scripts/gen_tables.py --write    # write it
@@ -31,6 +32,9 @@ def table(name, x, n):
     return f"const {name}_LIMBS = {n};\nconst {name}_EXP = {-low};\nvar {name}: i64[{n}] = {{\n" + ",\n".join(rows) + "\n};\n"
 
 
+Q = X.Q
+IMPACT = Q(4, 5) * X.beta(Q(2, 5), Q(1, 2)) * X.power(Q(15, 16), Q(2, 5))
+
 EDGE = "1.121522255231055262280773926684989527"
 
 TEXT = f"""# xconst.cyr - constants of mathematics. pi and ln 2 are for src/xreal.cyr: each is its table's limbs, the lowest
@@ -46,11 +50,14 @@ TEXT = f"""# xconst.cyr - constants of mathematics. pi and ln 2 are for src/xrea
 # scripts/truth/edge.py computes it and checks these.
 const _DRAVYA_EDGE_HIGH = {EDGE.replace(".", "")[:19]};
 const _DRAVYA_EDGE_LOW = {EDGE.replace(".", "")[19:37]};
-"""
+
+# How long an elastic impact of two spheres lasts, over (m^2 / (E*^2 R |v|))^(1/5): 4/5 B(2/5, 1/2) (15/16)^(2/5) =
+# {str(float(IMPACT.lo))[:12]}.., with B Euler's beta function. To 512 bits.
+{table("_DRAVYA_IMPACT", IMPACT, 8)}"""
 
 path = os.path.join(HERE, "..", "src", "xconst.cyr")
 if "--write" in sys.argv:
     open(path, "w").write(TEXT)
 elif open(path).read() != TEXT:
     sys.exit("src/xconst.cyr is not what scripts/gen_tables.py writes")
-print("src/xconst.cyr: pi and ln 2 are as computed")
+print("src/xconst.cyr: pi, ln 2 and the time of an impact are as computed")

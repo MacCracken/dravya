@@ -1,5 +1,36 @@
 # Changelog
 
+## [2.2.0] - 2026-12-23
+
+Contact and impact: Hertz's contact says where and when it begins to yield, how far two spheres approach and how long an impact
+lasts, and has cylinders beside spheres. Nine functions; every result of 2.1.0 stays the same, to the bit. Each new one is
+within the one error limit, with 2,481 proved results ([sources](docs/development/sources.md#contact)).
+
+### Added
+- **bridge** (first yield) - `dravya_hertz_yield_pressure`, `dravya_hertz_yield_force` and `dravya_hertz_yield_velocity`: the peak
+  pressure, the force and the speed of an impact from which on a body yields, for any Poisson's ratio from -1 to 1/2. 2.1.0 had
+  "1.6 times the yield strength" and the speeds of four metals in comments.
+- **bridge** (beneath the surface) - `dravya_hertz_peak_shear` and `dravya_hertz_peak_shear_depth`: the greatest shear stress
+  beneath the middle of the circle, and how deep it lies.
+- **bridge** (how far and how long) - `dravya_hertz_approach` of two spheres under a force, and `dravya_hertz_impact_duration`.
+- **bridge** (cylinders) - `dravya_hertz_line_half_width` and `dravya_hertz_line_peak_pressure`.
+- **proofs** - Euler's beta function with its error bounded, a proved root for the depth of the greatest shear stress, and
+  `scripts/truth/field.py`, a gate that looks through the whole stress field for a place that yields before the two that count.
+- **guide** - what to ask before trusting an elastic contact ([beside other
+  libraries](docs/guides/getting-started.md#beside-other-libraries)).
+- 5 benches, a suite, and fuzzing for the new functions.
+
+### Fixed
+- **bridge** (comments only) - the speeds at first yield of 6061-T6 and Ti-6Al-4V, 0.08 and 0.4 m/s, came from a rounded
+  factor. They are 0.09 and 0.46 m/s, and the proofs check them now.
+
+### Performance
+- The 44 benches of 2.1.0 cost what they did: 14.887 billion instructions for a run of them all, before and after, alike to 5 in
+  100,000. They are counted in instructions because every core was busy, and times then differed by up to 60 % either way.
+- New, in thousands of instructions per call: an approach 650, an impact's duration 658, a greatest shear stress 2,119, a speed at
+  first yield 2,337, a strip's pressure 97. A contact radius has 643 and took 58 µs for 2.1.0, so these are about 60, 60, 190, 210
+  and 9 µs ([benchmarks](docs/benchmarks-rust-v-cyrius.md#220)).
+
 ## [2.1.0] - 2026-12-23
 
 The bridges: 18 functions between dravya and its neighbours. Every result of 2.0.1 stays the same, to the bit, and no

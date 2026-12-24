@@ -4,7 +4,7 @@ What is done is in the [changelog](../../CHANGELOG.md); how things stand is in [
 left to do.
 
 - **A minor release has one theme**, and the numbers below are an order, not a promise: whoever needs a later one first can have
-  it first. 2.2 comes first because it goes on where 2.1's bridges to a collision end.
+  it first.
 - **A better model is a new function beside the old one**, unless the old one is not what its source says. The models of today
   are published simplifications, computed exactly as published: what limits the result is the model.
 - **Every new function starts with its truth** ([CONTRIBUTING](../../CONTRIBUTING.md)) and keeps the one error limit
@@ -13,7 +13,7 @@ left to do.
 | Release | Theme |
 |---|---|
 | [2.1.x](#21x---upkeep) | upkeep: weak sources, figures from an idle computer, real hardware |
-| [2.2.x](#22x---contact-and-impact) | contact and impact |
+| [2.2.x](#22x---contact-and-impact) | contact and impact, further |
 | [2.3.x](#23x---cracks) | cracks |
 | [2.4.x](#24x---fatigue) | fatigue |
 | [2.5.x](#25x---plasticity-and-rubber) | plasticity and rubber |
@@ -36,13 +36,17 @@ left to do.
 
 ## 2.2.x - Contact and impact
 
-2.1 has Hertz's circle, its peak pressure and the greatest force of an elastic impact.
+2.2 has Hertz's contact of spheres with its approach, where and when it begins to yield, the greatest force and the duration of an
+elastic impact, and the strip of two cylinders.
 
-- **When a contact begins to yield**: the greatest shear stress beneath the surface and its depth, both as functions of Poisson's
-  ratio, and with them the load and the speed at first yield. 2.1 has them in comments only: "1.6 times the yield strength", which
-  is right for ν = 0.3, and speeds for a few metals.
-- **How far and how long**: the approach of two spheres, and the duration of an impact.
-- **Cylinders**: the half-width and the peak pressure of a line contact.
+| Model today | What it leaves out | A better one |
+|---|---|---|
+| `hertz_yield_pressure` and what follows from it: spheres | cylinders, which yield at another pressure and, for ν below 0.194, on the surface | Green's critical values for a line contact |
+| `hertz_impact_force`: an elastic impact | what a ball does that yields | a contact that is elastic and then plastic |
+| Hertz's circle and strip | other curvatures: a ball in a groove, crossed cylinders | the elliptic contact |
+| a flat that is thick | a pane or a sheet, which bends away | Zener's impact on a plate |
+| yielding | glass and concrete, which crack at the circle's edge | the tension there, (1 - 2ν) p₀ / 3, as a function, and what it takes for a crack |
+| no adhesion | small and soft bodies, rubber among them | Johnson-Kendall-Roberts, Derjaguin-Muller-Toporov |
 
 ## 2.3.x - Cracks
 

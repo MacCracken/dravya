@@ -163,7 +163,10 @@ could not be opened itself; the Copper Development Association's sheet for the s
 |---|---|---|
 | Hertz: contact modulus, radius of the circle, peak pressure | Hertz 1882; Johnson 1985 (neither was at hand) | Popov, Heß & Willert 2019, chapter 2 ([open book](https://library.oapen.org/bitstream/20.500.12657/23291/1/1006855.pdf)); two worked examples of [Shigley's solutions, ch. 3](https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH3.pdf), problems 3-149 and 3-151, whose contact radii the proofs reproduce to the digits in print. Their peak pressures, 487.2 and 603.4 MPa, are worked out there from the rounded radii; the exact ones are 487.1 and 603.9 |
 | Greatest force of an elastic impact | Popov, Heß & Willert 2019, chapter 2 | the energy of the contact at that force is the kinetic energy: a test |
-| A ball yields first at a peak pressure of 1.6 times its yield strength, for ν = 0.3 | Johnson 1985 | [Green 2005](https://www.itzhak.green.gatech.edu/rotordynamics/Poisson_ratio_and_critical_values.pdf), which has the number for every ν |
+| Approach of two spheres, a²/R; duration of an elastic impact, 4/5 B(2/5, 1/2) d/v | Popov, Heß & Willert 2019, Eqs. 2.29 and 2.37 | its 2.94 d/v; the beta function from two series, cut at two places |
+| Stresses beneath the circle's middle, and at its edge | Huber 1904 (not at hand) | Popov, Heß & Willert 2019, Eq. 2.32. `scripts/truth/field.py` checks at some points that this field is in equilibrium, compatible and carries Hertz's pressure, and on a grid that its greatest stress is nowhere else |
+| Greatest shear stress and its depth; pressure, force and speed at first yield | [Green 2005](https://www.itzhak.green.gatech.edu/rotordynamics/Poisson_ratio_and_critical_values.pdf), Eqs. 4 to 14, for ν from 0 to 1/2 | his fits, Eqs. 10 and 11, for eleven ν: the depth within 0.0006 a, the pressure within 0.0015 Y. For ν below 0 the edge of the circle counts as well, which he leaves out |
+| Strip of two cylinders: its half-width and peak pressure | Green 2005, Eqs. 15 and 16 | his Table 1, b = 0.013967 m and 1.556062 GPa; [Shigley 3-19](https://highered.mheducation.com/sites/dl/free/0071311130/365764/Ch03_Section19_Hertz_Contact_Stresses.pdf), a wheel on a rail: b = 0.01214 in. Its 20,980 psi are worked out from that rounded b; the exact one is 20,984 |
 
 ## Mixtures
 
