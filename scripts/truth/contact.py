@@ -270,6 +270,19 @@ def touching(law):
 truth("hertz_line_half_width", lines)(touching(strip))
 truth("hertz_line_peak_pressure", lines)(touching(lambda f, l, r, e: 2 * abs(R(f)) / (X.pi() * R(l) * strip(f, l, r, e))))
 
+
+@truth("hertz_impact_radius", impacts)
+def _(m, v, r, e):
+    if not (m > 0 and r > 0 and e > 0) or v == 0:
+        return [0.0]
+    a = X.power(15 * R(m) * R(v) ** 2 * R(r) ** 2 / (16 * R(e)), FIFTH)
+    # the patch of the greatest force, a^3 = 3 F R / (4 E*)
+    force = X.power(Q(125, 36) * R(e) ** 2 * R(r) * R(m) ** 3 * R(v) ** 6, FIFTH)
+    same = X.power(3 * force * R(r) / (4 * R(e)), THIRD)
+    assert same.lo <= a.hi and a.lo <= same.hi
+    return [a]
+
+
 nans()
 
 

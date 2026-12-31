@@ -391,6 +391,7 @@ fn main() {
     number("hertz_peak_pressure", &dravya_hertz_peak_pressure, 3, 0);
     number("hertz_impact_force", &dravya_hertz_impact_force, 4, 0);
     number("hertz_approach", &dravya_hertz_approach, 3, 0);
+    number("hertz_impact_radius", &dravya_hertz_impact_radius, 4, 0);
     number("hertz_impact_duration", &dravya_hertz_impact_duration, 4, 0);
     number("hertz_peak_shear", &dravya_hertz_peak_shear, 2, 0);
     number("hertz_peak_shear_depth", &dravya_hertz_peak_shear_depth, 2, 0);

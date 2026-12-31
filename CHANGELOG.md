@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.2.1] - 2026-12-31
+
+For blows in a game, which kiran asked for: Hertz's radius, force and approach cost a twentieth of what they did or less, the circle
+of an impact comes in one step, and concrete, oak and cast iron say what they hold when they are pressed. Every result of 2.2.0 stays
+the same, to the bit; no record has changed.
+
+### Added
+- **bridge** - `dravya_hertz_impact_radius`: the circle in which two bodies touch at the greatest force of an elastic impact,
+  (15 m v² R² / (16 E*))^(1/5), which took `dravya_hertz_contact_radius` of `dravya_hertz_impact_force` before. Within the one error
+  limit, with proved results.
+- **material** - `dravya_material_compressive_strength`: 30 MPa for the ready concrete (f_ck of C30/37, EN 1992-1-1), 51.3 MPa for oak
+  along the grain (USDA Wood Handbook) and 960 MPa for cast iron FG 300 (IS 210), each read in its table
+  ([sources](docs/development/sources.md#materials)). Any other material gives its ultimate tensile strength. It is a function and no
+  field of `DravyaMaterial`: programs copy the record's 72 bytes and fill it by hand, and a new field would hold whatever was
+  there.
+- 1 bench, and fuzzing for the new radius.
+
+### Performance
+- **xreal** - a root of a quotient of exact numbers is settled by whole numbers, x^k d against n, after Newton's steps in binary64, and
+  no longer by a logarithm and an exponential to 335 bits. The two versions in turn, three runs each, the least, at a load average of
+  21 to 26 ([benchmarks](docs/benchmarks-rust-v-cyrius.md#221)): `dravya_hertz_contact_radius` 93.1 → 3.1 µs (−97 %),
+  `dravya_hertz_impact_force` 94.6 → 4.2 (−96 %), `dravya_hertz_approach` 96.6 → 2.2 (−98 %). `dravya_hertz_impact_radius` takes 3.0.
+  `dravya_hertz_peak_pressure` and `dravya_hertz_impact_duration`, which have pi or Euler's beta function beside the root, cost what
+  they did.
+
 ## [2.2.0] - 2026-12-23
 
 Contact and impact: Hertz's contact says where and when it begins to yield, how far two spheres approach and how long an impact

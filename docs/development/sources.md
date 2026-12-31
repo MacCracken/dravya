@@ -33,11 +33,14 @@ What a number means where the column does not say it:
 - **Rubber**: both strengths are the tensile strength at break, 560 % longer. E is the slope at small strain.
 - **Concrete**: both strengths are the mean tensile strength f_ctm. 1.2.1 had 30 MPa in both, which is the *compressive* strength
   f_ck: as a tensile strength it was ten times too high.
+  `dravya_material_compressive_strength` has those 30 MPa. The mean, f_cm, is 38.
 - **Oak**: yield is the crushing strength in compression, ultimate the modulus of rupture in bending.
+  `dravya_material_compressive_strength` gives the first.
 - **Carbon fiber**: brittle, so its yield strength is the ultimate one.
 - **Cast iron**: yield is the 0.1 % proof stress. 1.2.1's 276 MPa was no proof stress but 40 ksi, the least *tensile* strength
   that ASTM class 40 is named for. No opened source prints a proof stress for class 40, so the preset is now the neighbouring
-  grade FG 300 of IS 210, whose six numbers all stand in one annex.
+  grade FG 300 of IS 210, whose six numbers all stand in one annex. So does its compressive strength, 960 MPa, which
+  `dravya_material_compressive_strength` has.
 - **HDPE**: ultimate is the stress at break of another PE100 resin.
 - **Expansion** is a mean from 20 to 100 °C, but for glass and brass (to 300 °C), cast iron (to 200 °C) and oak (2 to 34 °C).
   For rubber, concrete, carbon fiber and HDPE the sources print no range.
@@ -163,6 +166,7 @@ could not be opened itself; the Copper Development Association's sheet for the s
 |---|---|---|
 | Hertz: contact modulus, radius of the circle, peak pressure | Hertz 1882; Johnson 1985 (neither was at hand) | Popov, Heß & Willert 2019, chapter 2 ([open book](https://library.oapen.org/bitstream/20.500.12657/23291/1/1006855.pdf)); two worked examples of [Shigley's solutions, ch. 3](https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH3.pdf), problems 3-149 and 3-151, whose contact radii the proofs reproduce to the digits in print. Their peak pressures, 487.2 and 603.4 MPa, are worked out there from the rounded radii; the exact ones are 487.1 and 603.9 |
 | Greatest force of an elastic impact | Popov, Heß & Willert 2019, chapter 2 | the energy of the contact at that force is the kinetic energy: a test |
+| Radius of the circle at that force, (15 m v² R² / (16 E*))^(1/5) | the same, Eqs. 2.29 and 2.36 put together | the radius under that force, in the proofs |
 | Approach of two spheres, a²/R; duration of an elastic impact, 4/5 B(2/5, 1/2) d/v | Popov, Heß & Willert 2019, Eqs. 2.29 and 2.37 | its 2.94 d/v; the beta function from two series, cut at two places |
 | Stresses beneath the circle's middle, and at its edge | Huber 1904 (not at hand) | Popov, Heß & Willert 2019, Eq. 2.32. `scripts/truth/field.py` checks at some points that this field is in equilibrium, compatible and carries Hertz's pressure, and on a grid that its greatest stress is nowhere else |
 | Greatest shear stress and its depth; pressure, force and speed at first yield | [Green 2005](https://www.itzhak.green.gatech.edu/rotordynamics/Poisson_ratio_and_critical_values.pdf), Eqs. 4 to 14, for ν from 0 to 1/2 | his fits, Eqs. 10 and 11, for eleven ν: the depth within 0.0006 a, the pressure within 0.0015 Y. For ν below 0 the edge of the circle counts as well, which he leaves out |

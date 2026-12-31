@@ -277,6 +277,11 @@ fn b_bridge_hertz_impact_force(): i64 {
     return load64(&x);
 }
 
+fn b_bridge_hertz_impact_radius(): i64 {
+    var x: f64 = dravya_hertz_impact_radius(0.5, 2.0, 0.02, 57000000000.0);
+    return load64(&x);
+}
+
 fn b_bridge_hertz_approach(): i64 {
     var x: f64 = dravya_hertz_approach(1000.0, 0.02, 57000000000.0);
     return load64(&x);
@@ -450,6 +455,7 @@ fn main(): i64 {
     measure("bridge/hertz_contact_radius", &b_bridge_hertz_contact_radius, 256);
     measure("bridge/hertz_peak_pressure", &b_bridge_hertz_peak_pressure, 256);
     measure("bridge/hertz_impact_force", &b_bridge_hertz_impact_force, 64);
+    measure("bridge/hertz_impact_radius", &b_bridge_hertz_impact_radius, 256);
     measure("bridge/hertz_approach", &b_bridge_hertz_approach, 256);
     measure("bridge/hertz_impact_duration", &b_bridge_hertz_impact_duration, 64);
     measure("bridge/hertz_peak_shear", &b_bridge_hertz_peak_shear, 16);

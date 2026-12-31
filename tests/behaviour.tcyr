@@ -175,6 +175,32 @@ fn materials(): i64 {
     return 0;
 }
 
+# What the ready materials hold when they are pressed, and who counts as one.
+fn pressed(): i64 {
+    test_group("materials that are pressed");
+    var m: DravyaMaterial;
+    var c: DravyaMaterial;
+    var err: DravyaError;
+    dravya_material_concrete(&m);
+    same(dravya_material_compressive_strength(&m), 30000000.0, "C30/37 holds 30 MPa, and pulled 2.9");
+    assert_eq(dravya_material_clone(&m, &c), DRAVYA_ERR_NONE, "a clone of it");
+    same(dravya_material_compressive_strength(&c), 30000000.0, "is concrete too");
+    dravya_material_drop(&c);
+    m.density = 2400.0;
+    same(dravya_material_compressive_strength(&m), 2900000.0, "one of another density is not that concrete");
+    dravya_material_wood_oak(&m);
+    same(dravya_material_compressive_strength(&m), 51300000.0, "oak along the grain, and bent 105");
+    dravya_material_cast_iron(&m);
+    same(dravya_material_compressive_strength(&m), 960000000.0, "FG 300, and pulled 300");
+    dravya_material_steel(&m);
+    same(dravya_material_compressive_strength(&m), 400000000.0, "steel as it is pulled");
+    dravya_material_glass(&m);
+    same(dravya_material_compressive_strength(&m), 45000000.0, "glass too, for want of a source");
+    assert_eq(dravya_material_new(&m, "Concrete", 1.0, 0.3, 2.0, 4.0, 5.0, 0.0, &err), DRAVYA_ERR_NONE, "a name alone");
+    same(dravya_material_compressive_strength(&m), 4.0, "makes no concrete");
+    return 0;
+}
+
 fn tables(): i64 {
     test_group("materials over temperature");
     var err: DravyaError;
@@ -470,6 +496,7 @@ fn main() {
     elasticity();
     tensors();
     materials();
+    pressed();
     tables();
     plasticity();
     fatigue();

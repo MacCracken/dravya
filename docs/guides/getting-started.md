@@ -10,7 +10,7 @@ dce = true
 
 [deps.dravya]
 git = "https://github.com/MacCracken/dravya.git"
-tag = "2.2.0"
+tag = "2.2.1"
 modules = ["dist/dravya.cyr"]
 ```
 

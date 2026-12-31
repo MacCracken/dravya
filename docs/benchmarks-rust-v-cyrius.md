@@ -114,4 +114,17 @@ New functions, in instructions per call, counted over 1,000 calls. The time is t
 
 The place of the greatest shear stress costs most: a sine and a cosine to 384 bits, four times over.
 
+## 2.2.1
+
+A cube root or a fifth root of numbers that are exact is found by Newton's steps in binary64 and settled by whole numbers, not by a
+logarithm and an exponential. Taken on 2026-12-31 at a load average of 21 to 26 on 16 threads, the two versions in turn, three
+runs each, the least; µs per call:
+
+| Bench | 2.2.0 | 2.2.1 | |
+|---|---:|---:|---:|
+| `bridge/hertz_contact_radius` | 93.1 | 3.1 | −97 % |
+| `bridge/hertz_impact_force` | 94.6 | 4.2 | −96 % |
+| `bridge/hertz_approach` | 96.6 | 2.2 | −98 % |
+| `bridge/hertz_impact_radius` | new | 3.0 | |
+
 1.2.1's own record is `rust-old/bench-history.csv`.

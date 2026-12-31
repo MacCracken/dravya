@@ -10,7 +10,7 @@
 #
 # A brittle solid, such as a rock, does not yield, and is far stronger in compression than in tension: give its tensile
 # strength as both, as the ready glass and concrete have it. The ultimate strength may not be below the yield strength,
-# so a compressive strength does not fit in the record.
+# so a compressive strength does not fit in the record; of a ready material dravya_material_compressive_strength has it.
 struct DravyaMaterial {
     name; name_len; name_owned; youngs_modulus: f64; poisson_ratio: f64; yield_strength: f64;
     ultimate_tensile_strength: f64; density: f64; thermal_expansion: f64;
@@ -180,7 +180,7 @@ fn dravya_material_rubber(m: *DravyaMaterial): i64 {
 }
 
 # Plain concrete C30/37 at 28 days (EN 1992-1-1; density fib Model Code 2010). It is brittle: both strengths are the
-# mean tensile strength. In compression it holds ten times that: 30 MPa characteristic, 38 MPa on average.
+# mean tensile strength. In compression it holds ten times that: dravya_material_compressive_strength.
 fn dravya_material_concrete(m: *DravyaMaterial): i64 {
     return _dravya_material_put(m, "Concrete", 33000000000.0, 0.2, 2900000.0, 2900000.0, 2350.0, 0.00001);
 }
@@ -206,7 +206,8 @@ fn dravya_material_stainless_steel_304(m: *DravyaMaterial): i64 {
 }
 
 # Gray cast iron FG 300 in tension (IS 210:2009, Annex C), next to ASTM class 40. The yield strength is the 0.1 % proof
-# stress; the expansion is that of 20 to 200 C. In compression it holds about three times as much.
+# stress; the expansion is that of 20 to 200 C. In compression it holds about three times as much:
+# dravya_material_compressive_strength.
 fn dravya_material_cast_iron(m: *DravyaMaterial): i64 {
     return _dravya_material_put(m, "Gray Cast Iron", 135000000000.0, 0.26, 195000000.0, 300000000.0, 7250.0, 0.000011);
 }
@@ -222,6 +223,28 @@ fn dravya_material_brass(m: *DravyaMaterial): i64 {
 # stress at break of Qenos HDF193B). Under a lasting load it creeps, and is much less stiff.
 fn dravya_material_hdpe(m: *DravyaMaterial): i64 {
     return _dravya_material_put(m, "HDPE", 1100000000.0, 0.45, 23000000.0, 33000000.0, 960.0, 0.00018);
+}
+
+# What a material holds when it is pressed, its uniaxial compressive strength in Pa: what a blow or a column asks for.
+# Three of the ready ones hold more or less than when they are pulled:
+#
+#     concrete   30 MPa    f_ck of C30/37, the characteristic strength; the mean f_cm is 38 (EN 1992-1-1, Table 3.1)
+#     oak        51.3 MPa  crushing along the grain (USDA Wood Handbook, Table 5-3a), as its yield strength
+#     cast iron  960 MPa   FG 300 (IS 210:2009, Annex C)
+#
+# Any other gives its ultimate tensile strength, since nothing else is known of it here: too little for glass and other
+# brittle solids, and for a metal, which flows when it is pressed and does not break, a size to go by. `m` counts as a
+# ready material when it is equal to it, name and numbers, as a clone of it or one read from its JSON is.
+#must_use
+fn dravya_material_compressive_strength(m: *DravyaMaterial): f64 {
+    var ready: DravyaMaterial;
+    dravya_material_concrete(&ready);
+    if (dravya_material_eq(m, &ready) == 1) { return 30000000.0; }
+    dravya_material_wood_oak(&ready);
+    if (dravya_material_eq(m, &ready) == 1) { return ready.yield_strength; }
+    dravya_material_cast_iron(&ready);
+    if (dravya_material_eq(m, &ready) == 1) { return 960000000.0; }
+    return m.ultimate_tensile_strength;
 }
 
 # Text -----------------------------------------------------------------------------------------------------------------

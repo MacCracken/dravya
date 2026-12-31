@@ -47,6 +47,19 @@ fn far_and_long() {
     same(dravya_hertz_approach(nan, 0.0, 0.75), nan, "a NaN comes first");
     same(dravya_hertz_approach(4.0, nan, 0.0), nan, "wherever it stands");
     same(dravya_hertz_approach(4.0, 0.0, nan), nan, "also here");
+    # 15 m v^2 R^2 / (16 E) = 32 for m = 1, v = 4, R = 2 and E = 15 / 8
+    same(dravya_hertz_impact_radius(1.0, 4.0, 2.0, 1.875), 2.0, "the fifth root of 32");
+    same(dravya_hertz_impact_radius(1.0, -4.0, 2.0, 1.875), 2.0, "coming from the other side");
+    same(dravya_hertz_impact_radius(32.0, 4.0, 2.0, 1.875), 4.0, "32 times the mass, twice as wide");
+    same(dravya_hertz_impact_radius(1.0, 0.0, 2.0, 1.875), 0.0, "at rest they touch in a point");
+    same(dravya_hertz_impact_radius(1.0, 4.0, 2.0, inf), 0.0, "so do two rigid bodies");
+    same(dravya_hertz_impact_radius(1.0, inf, 2.0, 1.875), inf, "a velocity without end");
+    same(dravya_hertz_impact_radius(1.0, inf, 2.0, inf), nan, "between two rigid bodies it has no answer");
+    same(dravya_hertz_impact_radius(0.0, 4.0, 2.0, 1.875), 0.0, "no mass");
+    same(dravya_hertz_impact_radius(1.0, 4.0, 0.0, 1.875), 0.0, "no sphere");
+    same(dravya_hertz_impact_radius(1.0, 4.0, 2.0, -1.0), 0.0, "no stiffness");
+    same(dravya_hertz_impact_radius(0.0, nan, 2.0, 1.875), nan, "a NaN comes first");
+    same(dravya_hertz_impact_radius(0.0, 4.0, 2.0, nan), nan, "wherever it stands");
     same(dravya_hertz_impact_duration(1.0, 1.0, 1.0, 1.0), 2.8682656991953315, "the constant by itself");
     same(dravya_hertz_impact_duration(32.0, 1.0, 1.0, 1.0), 11.473062796781326, "32 times the mass, 4 times as long");
     same(dravya_hertz_impact_duration(1.0, 32.0, 1.0, 1.0), 1.4341328495976657, "32 times as fast, half as long");
@@ -68,6 +81,8 @@ fn far_and_long() {
     # A steel ball of 1 cm on steel at 1 m/s: 4/5 B(2/5, 1/2) d / v, with d the approach at the greatest force.
     var most: f64 = dravya_hertz_impact_force(0.0329, 1.0, 0.01, 110000000000.0);
     var d: f64 = dravya_hertz_approach(most, 0.01, 110000000000.0);
+    near(dravya_hertz_impact_radius(0.0329, 1.0, 0.01, 110000000000.0),
+      dravya_hertz_contact_radius(most, 0.01, 110000000000.0), "the circle of the greatest force");
     near(dravya_hertz_impact_duration(0.0329, 1.0, 0.01, 110000000000.0), 2.9432751843247047 * d, "2.94 d / v");
     return 0;
 }

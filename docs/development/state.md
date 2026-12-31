@@ -4,7 +4,9 @@
 
 ## Version
 
-**2.2.0**: contact and impact, nine functions; nothing older changed its results. 2.1.0 brought the bridges, 18 functions
+**2.2.1**: roots of exact numbers in a twentieth of the time or less, the circle of an impact in one step, and what the ready
+concrete, oak and cast iron hold when they are pressed; nothing older changed its results. 2.2.0 brought contact and impact, nine
+functions. 2.1.0 brought the bridges, 18 functions
 between dravya and its neighbours, which 1.2.1 does not have either. 2.0.1 gave the materials their sources and repaired what a
 P(-1) audit found ([report](../audit/2026-12-23-audit.md)). 2.0.0 was the port of the Rust crate 1.2.1 to Cyrius, a major version
 because names, arguments and results changed.
@@ -17,13 +19,13 @@ because names, arguments and results changed.
 
 ## What there is
 
-- All 15 modules of 1.2.1 and all 213 of its public functions, and 27 more, in 19 source files
+- All 15 modules of 1.2.1 and all 213 of its public functions, and 29 more, in 19 source files
 - The one error limit, for every function: [ADR 002](../adr/002-one-error-limit.md)
-- 32,674 proved results of 170 functions, and suites for the rest: text, JSON, lists, errors, memory, logging
+- 32,957 proved results of 171 functions, and suites for the rest: text, JSON, lists, errors, memory, logging
 - A check for each of 1.2.1's 376 tests but four, which differ on purpose: [which one](../audit/2026-12-23-rust-tests.md)
-- Fifteen suites with 2,384 assertions, equal to the byte on x86_64, aarch64 (under qemu) and Windows (under wine).
+- Fifteen suites with 2,410 assertions, equal to the byte on x86_64, aarch64 (under qemu) and Windows (under wine).
   **No run on real ARM or Windows hardware yet**
-- Three fuzz harnesses, 49 benches, one example
+- Three fuzz harnesses, 50 benches, one example
 - Every public function has a comment and is named in a suite; the gates check both
 - `scripts/gates.sh` runs all of it but the benches; CI runs the same script
 
